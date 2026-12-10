@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% from "_fields.html" import field_input %}
+{% block title %}Predict a price | Diamond Price Studio{% endblock %}
+{% block content %}
+<div class="page-heading"><p class="eyebrow">Your prediction workspace</p><h1>Find your diamond's estimated price</h1><p>Enter all nine specifications. Your history is visible only to you and administrators, not to other regular users.</p></div>
+{% if not model %}
+  <div class="notice warning">Predictions are unavailable until an administrator uploads a training dataset.</div>
+{% else %}
+  <p class="hint">Using model v{{ model.version }}, trained on {{ "{:,}".format(model.row_count) }} diamonds. Estimates can be unreliable outside the training data's range.</p>
+{% endif %}
+<section class="card">
+  <h2>Diamond specifications</h2>
+  <form method="post">
+    {{ form.hidden_tag() }}
+    <div class="form-grid">
+      {% for field in form if field.name != 'csrf_token' %}{{ field_input(field) }}{% endfor %}
+    </div>
+    <button class="button" type="submit" {% if not model %}disabled{% endif %}>Estimate price</button>
+  </form>
+</section>
+{% if history %}
+<section class="result card" aria-label="Most recent estimate">
+  <div style="display: flex; justify-content: space-between; align-items: start;">
+    <div>
+      <p class="eyebrow">Your latest estimate</p>
+      {% if currency == 'INR' %}
+      <strong>₹{{ "{:,.2f}".format(history[0].price * exchange_rate) }}</strong>
+      {% else %}
+      <strong>${{ "{:,.2f}".format(history[0].price) }}</strong>
+      {% endif %}
+      <p>{{ history[0].specifications.carat }} ct · {{ history[0].specifications.cut }} · {{ history[0].specifications.color }} · {{ history[0].specifications.clarity }}</p>
+      <p class="hint">Estimated with model v{{ history[0].model_version }} on {{ history[0].created_at }} (UTC).</p>
+    </div>
+    <div>
+      <div class="btn-group" style="display: flex; gap: 4px;">
+        <a href="/predict?currency=USD"
+           class="button {% if currency == 'USD' %}active{% else %}secondary{% endif %} small">
+          USD ($)
+        </a>
+        <a href="/predict?currency=INR"
+           class="button {% if currency == 'INR' %}active{% else %}secondary{% endif %} small">
+          INR (₹)
+        </a>
+      </div>
+    </div>
+  </div>
+</section>
+{% endif %}
+<section class="card">
+  <h2>Your recent estimates</h2>
+  <p class="hint">Your latest 20 predictions. Historical prices stay unchanged when an administrator updates the model. {% if history %}<span style="font-weight: bold;">Showing in {{ currency }}</span>{% endif %}</p>
+  {% if history %}
+  <div class="table-scroll"><table>
+    <thead><tr><th>Carat</th><th>Cut</th><th>Color</th><th>Clarity</th><th>Depth / table (%)</th><th>x / y / z (mm)</th><th>Estimate ({{ currency }})</th><th>Model</th><th>Date (UTC)</th></tr></thead>
+    <tbody>{% for item in history %}<tr>
+      <td>{{ item.specifications.carat }}</td><td>{{ item.specifications.cut }}</td><td>{{ item.specifications.color }}</td><td>{{ item.specifications.clarity }}</td>
+      <td>{{ item.specifications.depth }} / {{ item.specifications.table }}</td>
+      <td>{{ item.specifications.x }} / {{ item.specifications.y }} / {{ item.specifications.z }}</td>
+      <td class="price">
+        {% if currency == 'INR' %}
+        ₹{{ "{:,.2f}".format(item.price * exchange_rate) }}
+        {% else %}
+        ${{ "{:,.2f}".format(item.price) }}
+        {% endif %}
+      </td><td>v{{ item.model_version }}</td><td>{{ item.created_at }}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<p>No estimates yet. Enter specifications above to get started.</p>{% endif %}
+</section>
+{% endblock %}

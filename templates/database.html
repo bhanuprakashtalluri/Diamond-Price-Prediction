@@ -1,0 +1,207 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="container mt-4">
+    <h2 class="mb-4">Admin Dashboard</h2>
+
+    <!-- Tab Navigation - Similar to React Tabs Component -->
+    <div class="admin-tabs mb-4">
+        {% for tab_name, tab_config in views.items() %}
+        <button 
+            type="button"
+            class="admin-tab-button {% if view == tab_name %}active{% endif %}"
+            data-tab-value="{{ tab_name }}"
+            onclick="window.location.href='/admin/database?view={{ tab_name }}'">
+            {{ tab_config['label'] }}
+        </button>
+        {% endfor %}
+    </div>
+
+    <!-- Metrics View -->
+    {% if view == 'metrics' %}
+    <div class="card mb-4">
+        <div class="card-header">
+            <h5 class="mb-0">Model Evaluation Metrics</h5>
+        </div>
+        <div class="card-body">
+            {% if rows %}
+            <div class="table-responsive">
+                <table class="table table-sm">
+                    <thead>
+                        <tr>
+                            <th style="width: 50%;">Metric</th>
+                            <th style="width: 50%;">Value</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for metric, value, description in rows %}
+                        <tr>
+                            <td><strong>{{ metric }}</strong></td>
+                            <td><code>{{ value }}</code></td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <div class="alert alert-info" role="alert">
+                <strong>No model has been trained yet.</strong> Upload a dataset and train a model to see metrics here.
+            </div>
+            {% endif %}
+        </div>
+    </div>
+
+    {% else %}
+    <!-- Standard Table Views (Users, Diamonds, etc.) -->
+    <div class="card">
+        <div class="card-header">
+            <h5 class="mb-0">{{ config.label }} (Page {{ page }} of {{ pages }})</h5>
+        </div>
+        <div class="card-body">
+            {% if rows %}
+            <div class="table-responsive">
+                <table class="table table-sm table-striped">
+                    <thead>
+                        <tr>
+                            {% for column in config.columns %}
+                            <th>{{ column }}</th>
+                            {% endfor %}
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in rows %}
+                        <tr>
+                            {% for value in row %}
+                            <td>
+                                {% if config.columns[loop.index0] in ['password_hash', 'api_token'] %}
+                                <code class="text-muted">[hidden]</code>
+                                {% elif config.columns[loop.index0] in ['Estimate (USD)', 'Price (USD)'] %}
+                                ${{ "{:,.2f}".format(value) }}
+                                {% elif config.columns[loop.index0] in ['Specifications', 'Metrics & cleaning'] %}
+                                <details><summary>View details</summary><pre style="max-height: 150px; overflow-y: auto; font-size: 0.85em;">{{ value }}</pre></details>
+                                {% else %}
+                                {{ value if value is not none else '—' }}
+                                {% endif %}
+                            </td>
+                            {% endfor %}
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+            <!-- Pagination -->
+            {% if pages > 1 %}
+            <nav aria-label="Page navigation">
+                <ul class="pagination justify-content-center">
+                    {% if page > 1 %}
+                    <li class="page-item">
+                        <a class="page-link" href="/admin/database?view={{ view }}&page=1">First</a>
+                    </li>
+                    <li class="page-item">
+                        <a class="page-link" href="/admin/database?view={{ view }}&page={{ page - 1 }}">Previous</a>
+                    </li>
+                    {% endif %}
+
+                    <li class="page-item disabled">
+                        <span class="page-link">Page {{ page }} of {{ pages }}</span>
+                    </li>
+
+                    {% if page < pages %}
+                    <li class="page-item">
+                        <a class="page-link" href="/admin/database?view={{ view }}&page={{ page + 1 }}">Next</a>
+                    </li>
+                    <li class="page-item">
+                        <a class="page-link" href="/admin/database?view={{ view }}&page={{ pages }}">Last</a>
+                    </li>
+                    {% endif %}
+                </ul>
+            </nav>
+            {% endif %}
+
+            {% else %}
+            <div class="alert alert-info" role="alert">
+                No records found for this view.
+            </div>
+            {% endif %}
+        </div>
+    </div>
+    {% endif %}
+</div>
+
+<style>
+    /* Modern Tab Component Styling */
+    .admin-tabs {
+        display: flex;
+        gap: 0;
+        margin-bottom: 2rem;
+        flex-wrap: wrap;
+        border-bottom: 2px solid #e5e5e5;
+        padding-bottom: 0;
+        background-color: #fafafa;
+    }
+
+    .admin-tab-button {
+        padding: 0.875rem 1.75rem;
+        font-weight: 500;
+        font-size: 0.95rem;
+        background-color: transparent;
+        color: #666;
+        border: none;
+        border-bottom: 3px solid transparent;
+        cursor: pointer;
+        display: inline-block;
+        white-space: nowrap;
+        transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+        font-family: inherit;
+        margin-bottom: -2px;
+        position: relative;
+        outline: none;
+        user-select: none;
+    }
+
+    .admin-tab-button:hover {
+        color: #333;
+        background-color: rgba(0, 0, 0, 0.04);
+        border-bottom-color: #bbb;
+    }
+
+    .admin-tab-button:focus-visible {
+        outline: 2px solid #0066cc;
+        outline-offset: -4px;
+    }
+
+    .admin-tab-button.active {
+        color: #0066cc;
+        border-bottom-color: #0066cc;
+        background-color: white;
+        font-weight: 600;
+        box-shadow: inset 0 -2px 0 #0066cc;
+    }
+
+    .admin-tab-button:active {
+        opacity: 0.9;
+    }
+
+    .table-responsive {
+        max-height: 600px;
+        overflow-y: auto;
+    }
+    
+    code {
+        background-color: #f5f5f5;
+        padding: 2px 6px;
+        border-radius: 3px;
+    }
+
+    .btn-group {
+        display: flex;
+        gap: 4px;
+    }
+
+    .card-header {
+        background-color: #f8f9fa;
+        border-bottom: 1px solid #dee2e6;
+    }
+</style>
+{% endblock %}

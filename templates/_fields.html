@@ -1,0 +1,15 @@
+{% macro field_input(field, registering=false) %}
+  <div class="field">
+    {{ field.label }}
+    {% if field.type == 'PasswordField' %}
+      {{ field(autocomplete='new-password' if registering else 'current-password') }}
+    {% elif field.name == 'username' %}
+      {{ field(autocomplete='username', autocapitalize='none', spellcheck='false') }}
+    {% elif field.type == 'FloatField' %}
+      {{ field(step='any', inputmode='decimal') }}
+    {% else %}
+      {{ field() }}
+    {% endif %}
+    {% for error in field.errors %}<span class="field-error" role="alert">{{ error }}</span>{% endfor %}
+  </div>
+{% endmacro %}

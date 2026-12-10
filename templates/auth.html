@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% from "_fields.html" import field_input %}
+{% block title %}{{ 'Create account' if registering else 'Sign in' }} | Diamond Price Studio{% endblock %}
+{% block content %}
+<section class="card auth-card">
+  <p class="eyebrow">Your diamond workspace</p>
+  <h1>{{ 'Create your account' if registering else 'Welcome back' }}</h1>
+  <p>{{ 'Save your price estimates. Your history is visible to you and administrators.' if registering else 'Sign in to estimate diamond prices.' }}</p>
+  <form method="post">
+    {{ form.hidden_tag() }}
+    {{ field_input(form.username, registering) }}
+    <p class="hint">Use the username or email you registered with.</p>
+    {{ field_input(form.password, registering) }}
+    {% if registering %}
+      <p class="hint">Use a password of 12 to 128 characters.</p>
+      {{ field_input(form.confirm_password, registering) }}
+    {% endif %}
+    <button class="button full" type="submit">{{ 'Create account' if registering else 'Sign in' }}</button>
+  </form>
+  <p class="hint">{{ 'Already registered?' if registering else 'New here?' }} <a href="{{ url_for('login') if registering else url_for('register') }}">{{ 'Sign in' if registering else 'Create an account' }}</a></p>
+</section>
+{% endblock %}

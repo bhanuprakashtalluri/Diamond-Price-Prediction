@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Diamond Price Studio{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="{{ url_for('index') }}">Diamond <span>Price Studio</span></a>
+    <nav aria-label="Main navigation">
+      {% if current_user.is_authenticated %}
+        <a href="{{ url_for('predict') }}">Predictions</a>
+        {% if current_user.is_admin %}
+          <a href="{{ url_for('admin') }}">Manage dataset</a>
+          <a href="{{ url_for('database_dashboard') }}">Database dashboard</a>
+          <a href="{{ url_for('create_admin_account') }}">Create admin</a>
+        {% endif %}
+        <span class="user-name">{{ current_user.username }}</span>
+        <form action="{{ url_for('logout') }}" method="post">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="button secondary small" type="submit">Sign out</button>
+        </form>
+      {% else %}
+        <a href="{{ url_for('login') }}">Sign in</a>
+        <a class="button small" href="{{ url_for('register') }}">Create account</a>
+      {% endif %}
+      {% if admin_setup_available %}<a href="{{ url_for('setup_admin') }}">Set up administrator</a>{% endif %}
+    </nav>
+  </header>
+  <main class="container">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for category, message in messages %}
+        <div class="notice {{ category }}" role="status">{{ message }}</div>
+      {% endfor %}
+    {% endwith %}
+    {% block content %}{% endblock %}
+  </main>
+  <footer>Diamond Price Prediction System. Estimates are not purchase quotes or certified appraisals.</footer>
+</body>
+</html>

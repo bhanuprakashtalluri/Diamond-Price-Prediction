@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Manage dataset | Diamond Price Studio{% endblock %}
+{% block content %}
+<div class="page-heading"><p class="eyebrow">Administrator workspace</p><h1>Manage the shared dataset</h1><p>Upload a CSV to train the model used by every account. <a href="{{ url_for('database_dashboard') }}">Browse data, accounts and audit history</a> in the database dashboard.</p></div>
+{% if model %}
+<section class="stats" aria-label="Current model">
+  <div class="card"><span>Active model</span><strong>v{{ model.version }}</strong></div>
+  <div class="card"><span>Training diamonds</span><strong>{{ "{:,}".format(model.row_count) }}</strong></div>
+  <div class="card"><span>Holdout MAE</span><strong>${{ "{:,.2f}".format(metrics.mae) }}</strong></div>
+  <div class="card"><span>Holdout RMSE</span><strong>${{ "{:,.2f}".format(metrics.rmse) }}</strong></div>
+</section>
+<p class="hint">Updated {{ model.updated_at }} (UTC). R²: {{ "%.4f"|format(metrics.r2) if metrics.r2 is not none else 'not defined for constant prices' }} on {{ metrics.test_rows }} holdout rows. The active model is then fitted on the full dataset.</p>
+{% if metrics.cleaning is defined %}
+<section class="card" aria-label="Last upload cleaning summary">
+  <h2>Last upload cleaning summary</h2>
+  <p>{{ "{:,}".format(metrics.cleaning.uploaded_rows) }} uploaded rows;
+     {{ "{:,}".format(metrics.cleaning.valid_rows) }} valid unique rows in the CSV;
+     {{ "{:,}".format(metrics.cleaning.invalid_rows) }} invalid rows removed;
+     {{ "{:,}".format(metrics.cleaning.duplicate_rows) }} duplicates within the CSV removed;
+     {{ "{:,}".format(metrics.cleaning.existing_duplicates) }} duplicates against the combined dataset removed.</p>
+  <p>{{ metrics.cleaning.normalized_values }} category values normalized.</p>
+  {% if metrics.cleaning.invalid_rows %}
+  <ul>{% for column, count in metrics.cleaning.invalid_counts.items() %}
+    {% if count %}<li>{{ column }}: {{ count }} invalid values</li>{% endif %}
+  {% endfor %}</ul>
+  <p class="hint">A row may contain multiple invalid values; per-column counts can overlap.</p>
+  {% endif %}
+  {% if metrics.cleaning.ignored_columns %}<p class="hint">Ignored columns: {{ metrics.cleaning.ignored_columns|join(', ') }}</p>{% endif %}
+</section>
+{% endif %}
+{% else %}<div class="notice warning">No model yet. Upload at least 20 valid diamonds to enable predictions.</div>{% endif %}
+<section class="card">
+  <h2>Upload diamond data</h2>
+  <form method="post" enctype="multipart/form-data" id="upload-form">
+    {{ form.hidden_tag() }}
+    <div id="drop-zone" class="drop-zone">
+      <label for="csv_file"><strong>Drag and drop your CSV here</strong><br>or choose a file below</label>
+      {{ form.csv_file(accept='.csv,text/csv') }}
+      <p id="file-name" class="hint" aria-live="polite">UTF-8 CSV, up to 16 MiB. Maximum 100,000 total rows.</p>
+    </div>
+    {% for error in form.csv_file.errors %}<p class="field-error" role="alert">{{ error }}</p>{% endfor %}
+    <fieldset><legend>Dataset action</legend>
+      {% for option in form.mode %}<label class="radio-option">{{ option() }} {{ option.label.text }}</label>{% endfor %}
+      {% for error in form.mode.errors %}<p class="field-error">{{ error }}</p>{% endfor %}
+    </fieldset>
+    <p class="hint">Uploads are cleaned automatically: category text is normalized, invalid rows are excluded, and exact duplicate diamonds are removed. At least 20 valid unique rows must remain in the combined dataset.</p>
+    <p class="hint">Replace removes all current training rows, not users or prediction histories. Changes take effect only after training succeeds.</p>
+    <button class="button" type="submit" id="upload-button">Upload and train model</button>
+    <p id="upload-status" class="hint" aria-live="polite"></p>
+  </form>
+</section>
+<section class="card schema">
+  <h2>CSV format</h2>
+  <p>Required header:</p>
+  <pre>carat,cut,color,clarity,depth,table,price,x,y,z</pre>
+  <p>Cut: Fair, Good, Very Good, Premium, Ideal<br>Color: D through J<br>Clarity: I1, SI2, SI1, VS2, VS1, VVS2, VVS1, IF</p>
+  <p>Use USD for price, millimeters for x/y/z, and percentages for depth/table. Rows with missing, non-finite, out-of-range or unknown-category values are removed, not imputed. Dimensions must be greater than zero and at most 30 mm. Extra columns (including exported row IDs) are ignored. Column order does not matter.</p>
+  <a href="{{ url_for('static', filename='sample_diamonds.csv') }}" download>Download sample diamond data</a>
+  <p class="hint">The sample data is provided for reference. Ensure your actual training data contains accurate market prices for reliable predictions.</p>
+</section>
+{% endblock %}
