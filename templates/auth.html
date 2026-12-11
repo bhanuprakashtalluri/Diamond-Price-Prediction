@@ -9,7 +9,9 @@
   <form method="post">
     {{ form.hidden_tag() }}
     {{ field_input(form.username, registering) }}
-    <p class="hint">Use the username or email you registered with.</p>
+    {% if registering %}
+      {{ field_input(form.email, registering) }}
+    {% endif %}
     {{ field_input(form.password, registering) }}
     {% if registering %}
       <p class="hint">Use a password of 12 to 128 characters.</p>

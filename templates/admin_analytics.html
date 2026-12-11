@@ -1,0 +1,281 @@
+{% extends "base.html" %}
+{% block title %}Admin Analytics | Diamond Price Studio{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <p class="eyebrow">Advanced analytics</p>
+  <h1>System Analytics</h1>
+  <p>Detailed analytics about platform trends and user behavior.</p>
+</div>
+
+<!-- Date Range Filter -->
+<section class="card">
+  <div style="display: flex; gap: 12px; flex-wrap: wrap; align-items: end;">
+    <div>
+      <label for="dateRange">Date Range:</label>
+      <select id="dateRange" style="padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
+        <option value="all">Available History (90 Days)</option>
+        <option value="90">Last 90 Days</option>
+        <option value="30">Last 30 Days</option>
+        <option value="7">Last 7 Days</option>
+      </select>
+    </div>
+    <button id="apply-date-filter" type="button" class="button secondary small">Apply Filter</button>
+  </div>
+</section>
+
+<!-- Key Metrics -->
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 24px;">
+  <section class="card">
+    <p class="eyebrow">Total Users</p>
+    <p style="font-size: 28px; font-weight: bold;">{{ insights.total_users }}</p>
+  </section>
+  <section class="card">
+    <p class="eyebrow">Total Predictions</p>
+    <p style="font-size: 28px; font-weight: bold;">{{ "{:,}".format(insights.total_predictions) }}</p>
+  </section>
+  <section class="card">
+    <p class="eyebrow">Avg Price</p>
+    <p style="font-size: 28px; font-weight: bold;">${{ "{:,.0f}".format(insights.avg_prediction_price) }}</p>
+  </section>
+  <section class="card">
+    <p class="eyebrow">Active Users</p>
+    <p style="font-size: 28px; font-weight: bold;">{{ insights.active_users_30d }}</p>
+  </section>
+</div>
+
+<!-- Advanced Charts -->
+<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 24px;">
+  <!-- Chart 1: Prediction Trend -->
+  <section class="card">
+    <h2>Prediction Trend</h2>
+    <canvas id="trendChart"></canvas>
+  </section>
+
+  <!-- Chart 2: User Growth -->
+  <section class="card">
+    <h2>User Growth</h2>
+    <canvas id="growthChart"></canvas>
+  </section>
+
+  <!-- Chart 3: Price Distribution (All) -->
+  <section class="card">
+    <h2>Price Distribution</h2>
+    <canvas id="priceDistChart"></canvas>
+  </section>
+
+  <!-- Chart 4: Carat Distribution (All) -->
+  <section class="card">
+    <h2>Carat Distribution</h2>
+    <canvas id="caratDistChart"></canvas>
+  </section>
+
+  <!-- Chart 5: Cut Popularity -->
+  <section class="card">
+    <h2>Cut Popularity (Global)</h2>
+    <canvas id="cutPopChart"></canvas>
+  </section>
+
+  <!-- Chart 6: Color Popularity -->
+  <section class="card">
+    <h2>Color Popularity (Global)</h2>
+    <canvas id="colorPopChart"></canvas>
+  </section>
+</div>
+
+<!-- Detailed Statistics Table -->
+<section class="card" style="margin-top: 24px;">
+  <h2>Detailed Statistics</h2>
+  <table>
+    <tr>
+      <td><strong>Metric</strong></td>
+      <td><strong>Value</strong></td>
+    </tr>
+    <tr>
+      <td>Total Registered Users</td>
+      <td>{{ insights.total_users }}</td>
+    </tr>
+    <tr>
+      <td>Total Predictions Made</td>
+      <td>{{ "{:,}".format(insights.total_predictions) }}</td>
+    </tr>
+    <tr>
+      <td>Average Prediction Price</td>
+      <td>${{ "{:,.2f}".format(insights.avg_prediction_price) }}</td>
+    </tr>
+    <tr>
+      <td>Predictions per User (Avg)</td>
+      <td>{{ (insights.total_predictions / insights.total_users)|round(1) if insights.total_users > 0 else 0 }}</td>
+    </tr>
+    <tr>
+      <td>Active Users (Last 30 Days)</td>
+      <td>{{ insights.active_users_30d }}</td>
+    </tr>
+    <tr>
+      <td>Engagement Rate</td>
+      <td>{{ ((insights.active_users_30d / insights.total_users * 100)|round(1) if insights.total_users > 0 else 0) }}%</td>
+    </tr>
+    <tr>
+      <td>Model Version</td>
+      <td>v{{ insights.model_version }}</td>
+    </tr>
+    <tr>
+      <td>Training Dataset Size</td>
+      <td>{{ "{:,}".format(insights.training_rows) }} rows</td>
+    </tr>
+  </table>
+</section>
+
+<!-- Include Chart.js -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.js"></script>
+
+<script type="application/json" id="analytics-predictions-data">{{ predictions_by_day | tojson }}</script>
+<script type="application/json" id="analytics-users-data">{{ users_by_day | tojson }}</script>
+<script type="application/json" id="analytics-cuts-data">{{ cuts_distribution | tojson }}</script>
+<script type="application/json" id="analytics-colors-data">{{ colors_distribution | tojson }}</script>
+<script type="application/json" id="analytics-price-data">{{ price_buckets | tojson }}</script>
+<script type="application/json" id="analytics-carat-data">{{ carat_buckets | tojson }}</script>
+
+<script nonce="{{ csp_nonce }}">
+  const predictionsData = JSON.parse(document.getElementById("analytics-predictions-data").textContent);
+  const usersData = JSON.parse(document.getElementById("analytics-users-data").textContent);
+  const cutsData = JSON.parse(document.getElementById("analytics-cuts-data").textContent);
+  const colorsData = JSON.parse(document.getElementById("analytics-colors-data").textContent);
+  const priceData = JSON.parse(document.getElementById("analytics-price-data").textContent);
+  const caratData = JSON.parse(document.getElementById("analytics-carat-data").textContent);
+
+  // Helper: Filter data by days
+  function filterDataByDays(data, days) {
+    if (days === "all") return data;
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() - parseInt(days));
+    const filtered = {};
+    for (const [date, value] of Object.entries(data)) {
+      if (new Date(date) >= cutoff) {
+        filtered[date] = value;
+      }
+    }
+    return filtered;
+  }
+
+  function applyDateFilter() {
+    const days = document.getElementById('dateRange').value;
+    updateCharts(days);
+  }
+
+  function updateCharts(days) {
+    const predictions = filterDataByDays(predictionsData, days);
+    const users = filterDataByDays(usersData, days);
+
+    // Destroy existing charts
+    for (const id of ["trendChart", "growthChart"]) {
+      const chart = Chart.getChart(id);
+      if (chart) chart.destroy();
+    }
+
+    // Trend Chart
+    const trendCtx = document.getElementById('trendChart').getContext('2d');
+    new Chart(trendCtx, {
+      type: 'line',
+      data: {
+        labels: Object.keys(predictions).sort(),
+        datasets: [{
+          label: 'Predictions per Day',
+          data: Object.keys(predictions).sort().map(date => predictions[date]),
+          borderColor: '#007bff',
+          backgroundColor: 'rgba(0, 123, 255, 0.1)',
+          tension: 0.4,
+          fill: true,
+        }]
+      },
+      options: {
+        responsive: true,
+        plugins: { legend: { display: true } },
+        scales: { y: { beginAtZero: true } }
+      }
+    });
+
+    // Growth Chart
+    const growthCtx = document.getElementById('growthChart').getContext('2d');
+    new Chart(growthCtx, {
+      type: 'line',
+      data: {
+        labels: Object.keys(users).sort(),
+        datasets: [{
+          label: 'New Users per Day',
+          data: Object.keys(users).sort().map(date => users[date]),
+          borderColor: '#28a745',
+          backgroundColor: 'rgba(40, 167, 69, 0.1)',
+          tension: 0.4,
+          fill: true,
+        }]
+      },
+      options: {
+        responsive: true,
+        plugins: { legend: { display: true } },
+        scales: { y: { beginAtZero: true } }
+      }
+    });
+  }
+
+  // Static Charts (don't change with filter)
+  const priceCtx = document.getElementById('priceDistChart').getContext('2d');
+  new Chart(priceCtx, {
+    type: 'bar',
+    data: {
+      labels: ['<$2000', '$2000-$5000', '$5000-$10000', '>$10000'],
+      datasets: [{
+        label: 'Count',
+        data: priceData,
+        backgroundColor: '#007bff',
+      }]
+    },
+    options: { responsive: true, plugins: { legend: { display: false } } }
+  });
+
+  const caratCtx = document.getElementById('caratDistChart').getContext('2d');
+  new Chart(caratCtx, {
+    type: 'bar',
+    data: {
+      labels: ['<0.5ct', '0.5-1ct', '1-2ct', '2-5ct', '>5ct'],
+      datasets: [{
+        label: 'Count',
+        data: caratData,
+        backgroundColor: '#28a745',
+      }]
+    },
+    options: { responsive: true, plugins: { legend: { display: false } } }
+  });
+
+  const cutCtx = document.getElementById('cutPopChart').getContext('2d');
+  new Chart(cutCtx, {
+    type: 'bar',
+    data: {
+      labels: Object.keys(cutsData),
+      datasets: [{
+        label: 'Count',
+        data: Object.values(cutsData),
+        backgroundColor: '#ffc107',
+      }]
+    },
+    options: { responsive: true, plugins: { legend: { display: false } } }
+  });
+
+  const colorCtx = document.getElementById('colorPopChart').getContext('2d');
+  new Chart(colorCtx, {
+    type: 'bar',
+    data: {
+      labels: Object.keys(colorsData),
+      datasets: [{
+        label: 'Count',
+        data: Object.values(colorsData),
+        backgroundColor: '#dc3545',
+      }]
+    },
+    options: { responsive: true, plugins: { legend: { display: false } } }
+  });
+
+  // Initialize with all data
+  applyDateFilter();
+</script>
+
+{% endblock %}

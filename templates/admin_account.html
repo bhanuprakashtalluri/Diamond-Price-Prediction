@@ -14,8 +14,9 @@
   <form method="post">
     {{ form.hidden_tag() }}
     {{ field_input(form.username, true) }}
+    {{ field_input(form.email, true) }}
     {{ field_input(form.password, true) }}
-    <p class="hint">Use a password of 12 to 128 characters. Choose a username or email not already registered.</p>
+    <p class="hint">Use a password of 12 to 128 characters.</p>
     {{ field_input(form.confirm_password, true) }}
     <button class="button full" type="submit">Create administrator</button>
   </form>

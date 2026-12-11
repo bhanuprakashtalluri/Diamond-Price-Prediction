@@ -1,0 +1,239 @@
+{% extends "base.html" %}
+{% block title %}My Dashboard | Diamond Price Studio{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <p class="eyebrow">Your analytics</p>
+  <h1>Prediction Dashboard</h1>
+  <p>Charts show up to 50 predictions on this page. Summary statistics cover your full history.</p>
+</div>
+
+<!-- Filters -->
+<section class="card">
+  <div style="display: flex; gap: 12px; flex-wrap: wrap; align-items: end;">
+    <div>
+      <label for="dateRange">Date Range:</label>
+      <select id="dateRange" style="padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
+        <option value="all">All Time</option>
+        <option value="30">Last 30 Days</option>
+        <option value="7">Last 7 Days</option>
+      </select>
+    </div>
+    <div>
+      <label for="cutFilter">Filter by Cut:</label>
+      <select id="cutFilter" style="padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
+        <option value="">All Cuts</option>
+        {% for cut in cuts %}
+        <option value="{{ cut }}">{{ cut }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button id="apply-dashboard-filters" type="button" class="button secondary small">Apply Filters</button>
+  </div>
+</section>
+
+<!-- Charts Grid -->
+<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 24px;">
+  <!-- Chart 1: Predictions Over Time -->
+  <section class="card">
+    <h2>Predictions Over Time</h2>
+    <canvas id="timelineChart"></canvas>
+  </section>
+
+  <!-- Chart 2: Price Distribution -->
+  <section class="card">
+    <h2>Price Distribution</h2>
+    <canvas id="priceChart"></canvas>
+  </section>
+
+  <!-- Chart 3: Carat Distribution -->
+  <section class="card">
+    <h2>Carat Weight Distribution</h2>
+    <canvas id="caratChart"></canvas>
+  </section>
+
+  <!-- Chart 4: Cut Distribution -->
+  <section class="card">
+    <h2>Cut Grade Distribution</h2>
+    <canvas id="cutChart"></canvas>
+  </section>
+</div>
+
+<!-- Data Table -->
+<section class="card" style="margin-top: 24px;">
+  <h2>Summary Statistics</h2>
+  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px;">
+    <div style="padding: 12px; background: #f9f9f9; border-radius: 4px;">
+      <p class="eyebrow">Total Predictions</p>
+      <p style="font-size: 20px; font-weight: bold;">{{ stats.total_predictions }}</p>
+    </div>
+    <div style="padding: 12px; background: #f9f9f9; border-radius: 4px;">
+      <p class="eyebrow">Average Price</p>
+      <p style="font-size: 20px; font-weight: bold;">${{ "{:,.0f}".format(stats.avg_price) }}</p>
+    </div>
+    <div style="padding: 12px; background: #f9f9f9; border-radius: 4px;">
+      <p class="eyebrow">Price Range</p>
+      <p style="font-size: 20px; font-weight: bold;">${{ "{:,.0f}".format(stats.min_price) }}-${{ "{:,.0f}".format(stats.max_price) }}</p>
+    </div>
+    <div style="padding: 12px; background: #f9f9f9; border-radius: 4px;">
+      <p class="eyebrow">Avg Carat</p>
+      <p style="font-size: 20px; font-weight: bold;">{{ stats.avg_carat }} ct</p>
+    </div>
+  </div>
+</section>
+
+{% if pages > 1 %}
+<nav class="pagination" aria-label="Dashboard pages">
+  {% if page > 1 %}
+  <a class="button secondary small" href="{{ url_for('dashboard', page=page - 1) }}">Previous</a>
+  {% endif %}
+  <span class="hint">Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}
+  <a class="button secondary small" href="{{ url_for('dashboard', page=page + 1) }}">Next</a>
+  {% endif %}
+</nav>
+{% endif %}
+
+<!-- Action Buttons -->
+<section class="card" style="text-align: center; margin-top: 24px;">
+  <a href="/predict" class="button">Back to Predictions</a>
+  <a href="/export-predictions" class="button secondary">📥 Download Data</a>
+</section>
+
+<!-- Include Chart.js -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.js"></script>
+
+<script type="application/json" id="predictions-data">{{ predictions_json | tojson }}</script>
+<script type="application/json" id="cuts-data">{{ cuts_json | tojson }}</script>
+<script type="application/json" id="colors-data">{{ colors_json | tojson }}</script>
+
+<script nonce="{{ csp_nonce }}">
+  // Parse data from Flask
+  const predictions = JSON.parse(document.getElementById("predictions-data").textContent);
+  const cuts = JSON.parse(document.getElementById("cuts-data").textContent);
+  const colors = JSON.parse(document.getElementById("colors-data").textContent);
+
+  // Helper: Filter data by date range
+  function filterByDateRange(days) {
+    if (days === null) return predictions;
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() - days);
+    return predictions.filter(p => new Date(p.created_at) >= cutoff);
+  }
+
+  // Helper: Filter data by cut
+  function filterByCut(cut, data) {
+    if (cut === "") return data;
+    return data.filter(p => p.specifications.cut === cut);
+  }
+
+  function applyFilters() {
+    const days = parseInt(document.getElementById('dateRange').value) || null;
+    const cut = document.getElementById('cutFilter').value;
+
+    let filtered = filterByDateRange(days);
+    filtered = filterByCut(cut, filtered);
+
+    updateCharts(filtered);
+  }
+
+  function updateCharts(data) {
+    for (const id of ["timelineChart", "priceChart", "caratChart", "cutChart"]) {
+      const chart = Chart.getChart(id);
+      if (chart) chart.destroy();
+    }
+
+    // Timeline Chart
+    const timeline = {};
+    data.forEach(p => {
+      const date = p.created_at.slice(0, 10);
+      timeline[date] = (timeline[date] || 0) + 1;
+    });
+
+    const timelineCtx = document.getElementById('timelineChart').getContext('2d');
+    new Chart(timelineCtx, {
+      type: 'line',
+      data: {
+        labels: Object.keys(timeline).sort(),
+        datasets: [{
+          label: 'Predictions per Day',
+          data: Object.keys(timeline).sort().map(date => timeline[date]),
+          borderColor: '#007bff',
+          backgroundColor: 'rgba(0, 123, 255, 0.1)',
+          tension: 0.4,
+          fill: true,
+        }]
+      },
+      options: {
+        responsive: true,
+        plugins: { legend: { display: false } },
+        scales: { y: { beginAtZero: true } }
+      }
+    });
+
+    // Price Distribution Chart
+    const priceCtx = document.getElementById('priceChart').getContext('2d');
+    new Chart(priceCtx, {
+      type: 'bar',
+      data: {
+        labels: ['<$2000', '$2000-$5000', '$5000-$10000', '>$10000'],
+        datasets: [{
+          label: 'Count',
+          data: [
+            data.filter(p => p.price < 2000).length,
+            data.filter(p => p.price >= 2000 && p.price < 5000).length,
+            data.filter(p => p.price >= 5000 && p.price < 10000).length,
+            data.filter(p => p.price >= 10000).length,
+          ],
+          backgroundColor: '#007bff',
+        }]
+      },
+      options: { responsive: true, plugins: { legend: { display: false } } }
+    });
+
+    // Carat Distribution Chart
+    const caratCtx = document.getElementById('caratChart').getContext('2d');
+    new Chart(caratCtx, {
+      type: 'bar',
+      data: {
+        labels: ['<0.5ct', '0.5-1ct', '1-2ct', '2-5ct', '>5ct'],
+        datasets: [{
+          label: 'Count',
+          data: [
+            data.filter(p => p.specifications.carat < 0.5).length,
+            data.filter(p => p.specifications.carat >= 0.5 && p.specifications.carat < 1).length,
+            data.filter(p => p.specifications.carat >= 1 && p.specifications.carat < 2).length,
+            data.filter(p => p.specifications.carat >= 2 && p.specifications.carat < 5).length,
+            data.filter(p => p.specifications.carat >= 5).length,
+          ],
+          backgroundColor: '#28a745',
+        }]
+      },
+      options: { responsive: true, plugins: { legend: { display: false } } }
+    });
+
+    // Cut Distribution Pie Chart
+    const cutDistribution = {};
+    data.forEach(p => {
+      const cut = p.specifications.cut;
+      cutDistribution[cut] = (cutDistribution[cut] || 0) + 1;
+    });
+
+    const cutCtx = document.getElementById('cutChart').getContext('2d');
+    new Chart(cutCtx, {
+      type: 'doughnut',
+      data: {
+        labels: Object.keys(cutDistribution),
+        datasets: [{
+          data: Object.values(cutDistribution),
+          backgroundColor: ['#007bff', '#28a745', '#ffc107', '#dc3545', '#6f42c1'],
+        }]
+      },
+      options: { responsive: true }
+    });
+  }
+
+  // Initialize on page load
+  applyFilters();
+</script>
+
+{% endblock %}

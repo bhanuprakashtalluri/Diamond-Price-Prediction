@@ -1,0 +1,199 @@
+{% extends "base.html" %}
+{% block title %}Admin Insights | Diamond Price Studio{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <p class="eyebrow">Admin analytics</p>
+  <h1>System Insights</h1>
+  <p>Overview of platform usage and analytics.</p>
+</div>
+
+<!-- Key Metrics Grid -->
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 24px;">
+  <section class="card">
+    <p class="eyebrow">Total Users</p>
+    <p style="font-size: 32px; font-weight: bold;">{{ insights.total_users }}</p>
+    <p class="hint">Registered accounts</p>
+  </section>
+
+  <section class="card">
+    <p class="eyebrow">Total Predictions</p>
+    <p style="font-size: 32px; font-weight: bold;">{{ "{:,}".format(insights.total_predictions) }}</p>
+    <p class="hint">All-time predictions</p>
+  </section>
+
+  <section class="card">
+    <p class="eyebrow">Avg Prediction Price</p>
+    <p style="font-size: 32px; font-weight: bold;">${{ "{:,.0f}".format(insights.avg_prediction_price) }}</p>
+    <p class="hint">Mean estimated price</p>
+  </section>
+
+  <section class="card">
+    <p class="eyebrow">Active Users (30d)</p>
+    <p style="font-size: 32px; font-weight: bold;">{{ insights.active_users_30d }}</p>
+    <p class="hint">Users with predictions</p>
+  </section>
+</div>
+
+<!-- Charts Grid -->
+<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-bottom: 24px;">
+  <!-- Chart 1: Predictions per Day -->
+  <section class="card">
+    <h2>Predictions Over Time</h2>
+    <canvas id="predictionsChart"></canvas>
+  </section>
+
+  <!-- Chart 2: User Registrations -->
+  <section class="card">
+    <h2>User Registrations</h2>
+    <canvas id="usersChart"></canvas>
+  </section>
+
+  <!-- Chart 3: Popular Cuts -->
+  <section class="card">
+    <h2>Most Searched Cuts (Global)</h2>
+    <canvas id="cutsChart"></canvas>
+  </section>
+
+  <!-- Chart 4: Popular Colors -->
+  <section class="card">
+    <h2>Most Searched Colors (Global)</h2>
+    <canvas id="colorsChart"></canvas>
+  </section>
+</div>
+
+<!-- Dataset Info -->
+<section class="card">
+  <h2>Dataset Information</h2>
+  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px;">
+    <div style="padding: 12px; background: #f9f9f9; border-radius: 4px;">
+      <p class="eyebrow">Training Rows</p>
+      <p style="font-size: 20px; font-weight: bold;">{{ "{:,}".format(insights.training_rows) }}</p>
+    </div>
+    <div style="padding: 12px; background: #f9f9f9; border-radius: 4px;">
+      <p class="eyebrow">Model Version</p>
+      <p style="font-size: 20px; font-weight: bold;">v{{ insights.model_version }}</p>
+    </div>
+    <div style="padding: 12px; background: #f9f9f9; border-radius: 4px;">
+      <p class="eyebrow">Last Updated</p>
+      <p style="font-size: 20px; font-weight: bold;">{{ insights.model_updated }}</p>
+    </div>
+  </div>
+</section>
+
+<!-- Top Diamonds (Most Predicted Specs) -->
+<section class="card">
+  <h2>Most Common Diamond Specs</h2>
+  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px;">
+    <div>
+      <p class="eyebrow">🎨 Favorite Color</p>
+      <p style="font-size: 18px; font-weight: bold;">{{ insights.top_color[0] }}</p>
+      <p class="hint">{{ insights.top_color[1] }} searches</p>
+    </div>
+    <div>
+      <p class="eyebrow">✂️ Favorite Cut</p>
+      <p style="font-size: 18px; font-weight: bold;">{{ insights.top_cut[0] }}</p>
+      <p class="hint">{{ insights.top_cut[1] }} searches</p>
+    </div>
+    <div>
+      <p class="eyebrow">🔍 Favorite Clarity</p>
+      <p style="font-size: 18px; font-weight: bold;">{{ insights.top_clarity[0] }}</p>
+      <p class="hint">{{ insights.top_clarity[1] }} searches</p>
+    </div>
+    <div>
+      <p class="eyebrow">💎 Avg Carat</p>
+      <p style="font-size: 18px; font-weight: bold;">{{ insights.avg_carat }} ct</p>
+      <p class="hint">Average weight searched</p>
+    </div>
+  </div>
+</section>
+
+<!-- Include Chart.js -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.js"></script>
+
+<script type="application/json" id="insights-predictions-data">{{ predictions_by_day | tojson }}</script>
+<script type="application/json" id="insights-users-data">{{ users_by_day | tojson }}</script>
+<script type="application/json" id="insights-cuts-data">{{ cuts_distribution | tojson }}</script>
+<script type="application/json" id="insights-colors-data">{{ colors_distribution | tojson }}</script>
+
+<script nonce="{{ csp_nonce }}">
+  const predictionsData = JSON.parse(document.getElementById("insights-predictions-data").textContent);
+  const usersData = JSON.parse(document.getElementById("insights-users-data").textContent);
+  const cutsData = JSON.parse(document.getElementById("insights-cuts-data").textContent);
+  const colorsData = JSON.parse(document.getElementById("insights-colors-data").textContent);
+
+  // Predictions Chart
+  const pCtx = document.getElementById('predictionsChart').getContext('2d');
+  new Chart(pCtx, {
+    type: 'line',
+    data: {
+      labels: Object.keys(predictionsData).sort(),
+      datasets: [{
+        label: 'Predictions per Day',
+        data: Object.keys(predictionsData).sort().map(date => predictionsData[date]),
+        borderColor: '#007bff',
+        backgroundColor: 'rgba(0, 123, 255, 0.1)',
+        tension: 0.4,
+        fill: true,
+      }]
+    },
+    options: {
+      responsive: true,
+      plugins: { legend: { display: false } },
+      scales: { y: { beginAtZero: true } }
+    }
+  });
+
+  // Users Chart
+  const uCtx = document.getElementById('usersChart').getContext('2d');
+  new Chart(uCtx, {
+    type: 'line',
+    data: {
+      labels: Object.keys(usersData).sort(),
+      datasets: [{
+        label: 'User Registrations',
+        data: Object.keys(usersData).sort().map(date => usersData[date]),
+        borderColor: '#28a745',
+        backgroundColor: 'rgba(40, 167, 69, 0.1)',
+        tension: 0.4,
+        fill: true,
+      }]
+    },
+    options: {
+      responsive: true,
+      plugins: { legend: { display: false } },
+      scales: { y: { beginAtZero: true } }
+    }
+  });
+
+  // Cuts Bar Chart
+  const cCtx = document.getElementById('cutsChart').getContext('2d');
+  new Chart(cCtx, {
+    type: 'bar',
+    data: {
+      labels: Object.keys(cutsData),
+      datasets: [{
+        label: 'Count',
+        data: Object.values(cutsData),
+        backgroundColor: '#007bff',
+      }]
+    },
+    options: { responsive: true, plugins: { legend: { display: false } } }
+  });
+
+  // Colors Bar Chart
+  const colCtx = document.getElementById('colorsChart').getContext('2d');
+  new Chart(colCtx, {
+    type: 'bar',
+    data: {
+      labels: Object.keys(colorsData),
+      datasets: [{
+        label: 'Count',
+        data: Object.values(colorsData),
+        backgroundColor: '#ffc107',
+      }]
+    },
+    options: { responsive: true, plugins: { legend: { display: false } } }
+  });
+</script>
+
+{% endblock %}

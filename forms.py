@@ -3,7 +3,7 @@ import math
 from flask_wtf import FlaskForm
 from flask_wtf.file import FileAllowed, FileField, FileRequired
 from wtforms import FloatField, PasswordField, RadioField, SelectField, StringField
-from wtforms.validators import DataRequired, Email, EqualTo, InputRequired, Length, Regexp, ValidationError
+from wtforms.validators import DataRequired, Email, EqualTo, InputRequired, Length, Optional, Regexp, ValidationError
 
 from ml import CATEGORIES, NUMERIC_LIMITS
 
@@ -48,6 +48,11 @@ class RegisterForm(LoginForm):
             Length(min=3, max=254),
             UsernameOrEmail(),
         ],
+    )
+    email = StringField(
+        "Email address",
+        filters=[lambda value: value.strip() if value else value],
+        validators=[Optional(), Email(), Length(max=254)],
     )
     password = PasswordField(
         "Password", validators=[DataRequired(), Length(min=12, max=128)]

@@ -25,6 +25,7 @@ if (uploadForm) {
       fileName.textContent = "Drop exactly one .csv file.";
       return;
     }
+
     input.files = files;
     input.dispatchEvent(new Event("change"));
   });
@@ -39,4 +40,14 @@ if (uploadForm) {
     button.textContent = "Training model...";
     status.textContent = "Please wait. Large datasets can take a few minutes. Do not resubmit this form.";
   });
+}
+
+const dashboardFilterButton = document.getElementById("apply-dashboard-filters");
+if (dashboardFilterButton) {
+  dashboardFilterButton.addEventListener("click", () => applyFilters());
+}
+
+const analyticsFilterButton = document.getElementById("apply-date-filter");
+if (analyticsFilterButton) {
+  analyticsFilterButton.addEventListener("click", () => applyDateFilter());
 }

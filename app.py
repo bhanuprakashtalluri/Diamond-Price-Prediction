@@ -1,9 +1,11 @@
+import io
 import json
 import math
 import os
 import pickle
 import secrets
 import sqlite3
+import time
 from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
@@ -11,7 +13,7 @@ from pathlib import Path
 import click
 import pandas as pd
 import requests
-from flask import Flask, abort, flash, redirect, render_template, request, url_for, session
+from flask import Flask, abort, flash, g, redirect, render_template, request, url_for, session, send_file
 from flask_login import (
     LoginManager,
     UserMixin,
@@ -36,8 +38,14 @@ class User(UserMixin):
         self.is_admin = bool(row["is_admin"])
 
 
+_exchange_rate_cache = {"rate": None, "expires_at": 0.0}
+
+
 def get_usd_to_inr_rate():
     """Fetch current USD to INR exchange rate from API, with fallback to default."""
+    now = time.monotonic()
+    if _exchange_rate_cache["rate"] is not None and now < _exchange_rate_cache["expires_at"]:
+        return _exchange_rate_cache["rate"]
     try:
         # Fetch from public exchange rate API (free tier available)
         response = requests.get(
@@ -48,10 +56,13 @@ def get_usd_to_inr_rate():
             data = response.json()
             rate = data.get('rates', {}).get('INR')
             if rate and isinstance(rate, (int, float)) and rate > 0:
-                return float(rate)
+                rate = float(rate)
+                _exchange_rate_cache.update(rate=rate, expires_at=now + 3600)
+                return rate
     except Exception:
         pass
     # Fallback to approximate rate if API fails
+    _exchange_rate_cache.update(rate=83.0, expires_at=now + 3600)
     return 83.0
 
 
@@ -94,6 +105,10 @@ def create_app(test_config=None):
     if not app.config["SECRET_KEY"]:
         app.config["SECRET_KEY"] = local_secret(app.instance_path)
 
+    @app.before_request
+    def set_csp_nonce():
+        g.csp_nonce = secrets.token_urlsafe(24)
+
     CSRFProtect(app)
     login_manager = LoginManager(app)
     login_manager.login_view = "login"
@@ -116,7 +131,10 @@ def create_app(test_config=None):
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; base-uri 'self'; form-action 'self'; "
-            "frame-ancestors 'none'; object-src 'none'"
+            "frame-ancestors 'none'; object-src 'none'; "
+            f"script-src 'self' 'nonce-{g.csp_nonce}' "
+            "https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.js; "
+            "style-src 'self' 'unsafe-inline'"
         )
         return response
 
@@ -129,23 +147,42 @@ def create_app(test_config=None):
             "SELECT EXISTS(SELECT 1 FROM users WHERE is_admin = 1)"
         ).fetchone()[0])
 
+    def account_identifier_taken(connection, username, email):
+        return connection.execute(
+            "SELECT 1 FROM users "
+            "WHERE lower(username) IN (lower(?), lower(?)) "
+            "OR lower(email) IN (lower(?), lower(?))",
+            (username, email, username, email),
+        ).fetchone() is not None
+
     @app.context_processor
     def setup_status():
-        return {"admin_setup_available": not admin_exists()}
+        return {"admin_setup_available": not admin_exists(), "csp_nonce": g.csp_nonce}
 
     def save_admin(form, first_run=False):
         connection = get_db()
         password_hash = generate_password_hash(form.password.data, method="pbkdf2:sha256")
+        email = form.email.data
+        if not email:
+            email = (
+                form.username.data
+                if "@" in form.username.data
+                else f"{form.username.data}@admin.local"
+            )
         try:
+            connection.execute("BEGIN IMMEDIATE")
             if first_run:
                 # Check again under a write lock so simultaneous setup requests cannot both win.
-                connection.execute("BEGIN IMMEDIATE")
                 if admin_exists():
                     connection.rollback()
                     abort(404)
+            if account_identifier_taken(connection, form.username.data, email):
+                connection.rollback()
+                form.username.errors.append("That username or email is already taken.")
+                return False
             connection.execute(
-                "INSERT INTO users (username, password_hash, is_admin) VALUES (?, ?, 1)",
-                (form.username.data, password_hash),
+                "INSERT INTO users (username, email, password_hash, is_admin) VALUES (?, ?, ?, 1)",
+                (form.username.data, email, password_hash),
             )
             connection.commit()
         except sqlite3.IntegrityError:
@@ -159,6 +196,7 @@ def create_app(test_config=None):
         if admin_exists():
             abort(404)
         form = RegisterForm()
+        form.username.label.text = "Username"
         if form.validate_on_submit() and save_admin(form, first_run=True):
             flash("First administrator created. Sign in with your new admin account.", "success")
             if current_user.is_authenticated:
@@ -170,6 +208,7 @@ def create_app(test_config=None):
     @admin_required
     def create_admin_account():
         form = RegisterForm()
+        form.username.label.text = "Username"
         if form.validate_on_submit() and save_admin(form):
             flash("Administrator account created. They can now sign in.", "success")
             return redirect(url_for("create_admin_account"))
@@ -180,12 +219,26 @@ def create_app(test_config=None):
         if current_user.is_authenticated:
             return redirect(url_for("predict"))
         form = RegisterForm()
+        form.username.label.text = "Username"
         if form.validate_on_submit():
             connection = get_db()
+            email = form.email.data
+            if not email:
+                email = (
+                    form.username.data
+                    if "@" in form.username.data
+                    else f"{form.username.data}@local.example"
+                )
+            password_hash = generate_password_hash(form.password.data, method="pbkdf2:sha256")
             try:
+                connection.execute("BEGIN IMMEDIATE")
+                if account_identifier_taken(connection, form.username.data, email):
+                    connection.rollback()
+                    form.username.errors.append("That username or email is already taken.")
+                    return render_template("auth.html", form=form, registering=True)
                 connection.execute(
-                    "INSERT INTO users (username, password_hash) VALUES (?, ?)",
-                    (form.username.data, generate_password_hash(form.password.data, method="pbkdf2:sha256")),
+                    "INSERT INTO users (username, email, password_hash) VALUES (?, ?, ?)",
+                    (form.username.data, email, password_hash),
                 )
                 connection.commit()
             except sqlite3.IntegrityError:
@@ -202,15 +255,36 @@ def create_app(test_config=None):
             return redirect(url_for("predict"))
         form = LoginForm()
         if form.validate_on_submit():
-            row = get_db().execute(
-                "SELECT * FROM users WHERE username = ?", (form.username.data,)
-            ).fetchone()
-            success = bool(row and check_password_hash(row["password_hash"], form.password.data))
-            record_login(form.username.data, "success" if success else "failure", row["id"] if row else None)
-            if success:
+            rows = get_db().execute(
+                """
+                SELECT * FROM users
+                WHERE lower(username) = lower(?)
+                   OR lower(email) = lower(?)
+                """,
+                (form.username.data, form.username.data),
+            ).fetchall()
+            matches = [
+                row for row in rows
+                if check_password_hash(row["password_hash"], form.password.data)
+            ]
+            row = matches[0] if len(matches) == 1 else None
+            success = row is not None
+            audit_user = row if success else (rows[0] if len(rows) == 1 else None)
+            record_login(
+                form.username.data, "success" if success else "failure",
+                audit_user["id"] if audit_user else None,
+            )
+            if row is not None:
                 login_user(User(row))
                 return redirect(url_for("admin" if row["is_admin"] else "predict"))
-            flash("Invalid username or password.", "error")
+            if len(matches) > 1:
+                flash(
+                    "That sign-in identifier matches multiple accounts. "
+                    "Use a unique username or email, or contact an administrator.",
+                    "error",
+                )
+            else:
+                flash("Invalid username or password.", "error")
         return render_template("auth.html", form=form, registering=False)
 
     def record_login(account, event, user_id):
@@ -227,6 +301,317 @@ def create_app(test_config=None):
         record_login(current_user.username, "logout", current_user.id)
         logout_user()
         return redirect(url_for("index"))
+
+    def get_user_stats(user_id):
+        """Get prediction statistics for a user"""
+        connection = get_db()
+        row = connection.execute(
+            """
+            WITH filtered AS (
+                SELECT specifications, price, created_at
+                FROM predictions
+                WHERE user_id = ?
+            )
+            SELECT
+                COUNT(*) AS total,
+                AVG(price) AS avg_price,
+                MIN(price) AS min_price,
+                MAX(price) AS max_price,
+                AVG(json_extract(specifications, '$.carat')) AS avg_carat,
+                SUM(CASE WHEN date(created_at) >= date('now', 'start of month') THEN 1 ELSE 0 END)
+                    AS predictions_this_month,
+                (SELECT json_extract(specifications, '$.cut') FROM filtered
+                 GROUP BY json_extract(specifications, '$.cut')
+                 ORDER BY COUNT(*) DESC, json_extract(specifications, '$.cut') LIMIT 1) AS favorite_cut,
+                (SELECT json_extract(specifications, '$.color') FROM filtered
+                 GROUP BY json_extract(specifications, '$.color')
+                 ORDER BY COUNT(*) DESC, json_extract(specifications, '$.color') LIMIT 1) AS favorite_color
+            FROM filtered
+            """,
+            (user_id,),
+        ).fetchone()
+
+        return {
+            "total_predictions": row["total"],
+            "avg_price": round(float(row["avg_price"] or 0), 2),
+            "min_price": round(float(row["min_price"] or 0), 2),
+            "max_price": round(float(row["max_price"] or 0), 2),
+            "favorite_cut": row["favorite_cut"] or "N/A",
+            "favorite_color": row["favorite_color"] or "N/A",
+            "avg_carat": round(float(row["avg_carat"] or 0), 3),
+            "predictions_this_month": row["predictions_this_month"] or 0,
+        }
+
+    @app.route("/profile")
+    @login_required
+    def profile():
+        connection = get_db()
+        user = connection.execute(
+            "SELECT username, email, created_at FROM users WHERE id = ?", (current_user.id,)
+        ).fetchone()
+        stats = get_user_stats(current_user.id)
+
+        return render_template("profile.html", user=user, stats=stats)
+
+    @app.route("/dashboard")
+    @login_required
+    def dashboard():
+        connection = get_db()
+        raw_page = request.args.get("page", "1")
+        if not raw_page.isascii() or not raw_page.isdecimal() or len(raw_page) > 9:
+            abort(400, description="Page must be a positive integer.")
+        page = int(raw_page)
+        if page < 1:
+            abort(400, description="Page must be a positive integer.")
+        page_size = 50
+        total_predictions = connection.execute(
+            "SELECT COUNT(*) FROM predictions WHERE user_id = ?",
+            (current_user.id,),
+        ).fetchone()[0]
+        pages = max(1, math.ceil(total_predictions / page_size))
+        if page > pages:
+            abort(404)
+
+        rows = connection.execute(
+            "SELECT specifications, price, model_version, created_at FROM predictions "
+            "WHERE user_id = ? ORDER BY id DESC LIMIT ? OFFSET ?",
+            (current_user.id, page_size, (page - 1) * page_size),
+        ).fetchall()
+
+        predictions = []
+        for row in rows:
+            timestamp = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00"))
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=timezone.utc)
+            predictions.append({
+                **dict(row),
+                "specifications": json.loads(row["specifications"]),
+                "created_at": timestamp.astimezone(timezone.utc).isoformat(),
+            })
+
+        # Get unique cuts and colors for filters
+        cuts = connection.execute(
+            "SELECT DISTINCT json_extract(specifications, '$.cut') FROM predictions WHERE user_id = ? ORDER BY 1",
+            (current_user.id,)
+        ).fetchall()
+        cuts = [c[0] for c in cuts if c[0]]
+
+        colors = connection.execute(
+            "SELECT DISTINCT json_extract(specifications, '$.color') FROM predictions WHERE user_id = ? ORDER BY 1",
+            (current_user.id,)
+        ).fetchall()
+        colors = [c[0] for c in colors if c[0]]
+
+        stats = get_user_stats(current_user.id)
+
+        return render_template(
+            "dashboard.html",
+            predictions_json=predictions,
+            cuts_json=cuts,
+            colors_json=colors,
+            stats=stats,
+            cuts=cuts,
+            colors=colors,
+            page=page,
+            pages=pages,
+        )
+
+    @app.route("/admin/insights")
+    @admin_required
+    def admin_insights():
+        connection = get_db()
+
+        # Total users
+        total_users = connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+
+        # Total predictions
+        total_predictions = connection.execute("SELECT COUNT(*) FROM predictions").fetchone()[0]
+
+        # Average prediction price
+        avg_price = connection.execute("SELECT AVG(price) FROM predictions").fetchone()[0] or 0
+
+        # Active users (made prediction in last 30 days)
+        active_users = connection.execute(
+            "SELECT COUNT(DISTINCT user_id) FROM predictions WHERE date(created_at) >= date('now', '-30 days')"
+        ).fetchone()[0]
+
+        # Predictions by day (last 60 days)
+        predictions_by_day = {}
+        rows = connection.execute(
+            "SELECT date(created_at) as date, COUNT(*) FROM predictions "
+            "WHERE date(created_at) >= date('now', '-60 days') GROUP BY date ORDER BY date"
+        ).fetchall()
+        for date, count in rows:
+            predictions_by_day[date] = count
+
+        # Users by day (last 60 days)
+        users_by_day = {}
+        rows = connection.execute(
+            "SELECT date(created_at) as date, COUNT(*) FROM users "
+            "WHERE date(created_at) >= date('now', '-60 days') GROUP BY date ORDER BY date"
+        ).fetchall()
+        for date, count in rows:
+            users_by_day[date] = count
+
+        # Top cuts
+        cuts_dist = {}
+        rows = connection.execute(
+            "SELECT json_extract(specifications, '$.cut') AS prediction_cut, COUNT(*) "
+            "FROM predictions GROUP BY prediction_cut ORDER BY COUNT(*) DESC, prediction_cut"
+        ).fetchall()
+        for cut, count in rows:
+            if cut:
+                cuts_dist[cut] = count
+
+        # Top colors
+        colors_dist = {}
+        rows = connection.execute(
+            "SELECT json_extract(specifications, '$.color') AS prediction_color, COUNT(*) "
+            "FROM predictions GROUP BY prediction_color ORDER BY COUNT(*) DESC, prediction_color"
+        ).fetchall()
+        for color, count in rows:
+            if color:
+                colors_dist[color] = count
+
+        # Top clarity
+        clarity_rows = connection.execute(
+            "SELECT json_extract(specifications, '$.clarity') AS prediction_clarity, COUNT(*) "
+            "FROM predictions GROUP BY prediction_clarity "
+            "ORDER BY COUNT(*) DESC, prediction_clarity LIMIT 1"
+        ).fetchone()
+
+        # Average carat
+        avg_carat = connection.execute(
+            "SELECT AVG(json_extract(specifications, '$.carat')) FROM predictions"
+        ).fetchone()[0] or 0
+
+        # Model info
+        model_info = connection.execute("SELECT version, row_count, updated_at FROM active_model WHERE id = 1").fetchone()
+
+        insights = {
+            "total_users": total_users,
+            "total_predictions": total_predictions,
+            "avg_prediction_price": float(avg_price),
+            "active_users_30d": active_users,
+            "top_color": (
+                max(colors_dist, key=colors_dist.get) if colors_dist else "N/A",
+                max(colors_dist.values()) if colors_dist else 0,
+            ),
+            "top_cut": max(cuts_dist.items(), key=lambda item: item[1]) if cuts_dist else ("N/A", 0),
+            "top_clarity": (clarity_rows[0] if clarity_rows else "N/A", clarity_rows[1] if clarity_rows else 0),
+            "avg_carat": round(float(avg_carat), 2),
+            "training_rows": model_info[1] if model_info else 0,
+            "model_version": model_info[0] if model_info else "N/A",
+            "model_updated": (
+                model_info[2][:10] if model_info and model_info[2] else "N/A"
+            ),
+        }
+
+        return render_template(
+            "admin_insights.html",
+            insights=insights,
+            predictions_by_day=predictions_by_day,
+            users_by_day=users_by_day,
+            cuts_distribution=cuts_dist,
+            colors_distribution=colors_dist,
+        )
+
+    @app.route("/admin/analytics")
+    @admin_required
+    def admin_analytics():
+        connection = get_db()
+
+        # Total users
+        total_users = connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+
+        # Total predictions
+        total_predictions = connection.execute("SELECT COUNT(*) FROM predictions").fetchone()[0]
+
+        # Average prediction price
+        avg_price = connection.execute("SELECT AVG(price) FROM predictions").fetchone()[0] or 0
+
+        # Active users (made prediction in last 30 days)
+        active_users = connection.execute(
+            "SELECT COUNT(DISTINCT user_id) FROM predictions WHERE date(created_at) >= date('now', '-30 days')"
+        ).fetchone()[0]
+
+        # Predictions by day (last 90 days)
+        predictions_by_day = {}
+        rows = connection.execute(
+            "SELECT date(created_at) as date, COUNT(*) FROM predictions "
+            "WHERE date(created_at) >= date('now', '-90 days') GROUP BY date ORDER BY date"
+        ).fetchall()
+        for date, count in rows:
+            predictions_by_day[date] = count
+
+        # Users by day (last 90 days)
+        users_by_day = {}
+        rows = connection.execute(
+            "SELECT date(created_at) as date, COUNT(*) FROM users "
+            "WHERE date(created_at) >= date('now', '-90 days') GROUP BY date ORDER BY date"
+        ).fetchall()
+        for date, count in rows:
+            users_by_day[date] = count
+
+        # Price buckets
+        price_buckets = [
+            connection.execute("SELECT COUNT(*) FROM predictions WHERE price < 2000").fetchone()[0],
+            connection.execute("SELECT COUNT(*) FROM predictions WHERE price >= 2000 AND price < 5000").fetchone()[0],
+            connection.execute("SELECT COUNT(*) FROM predictions WHERE price >= 5000 AND price < 10000").fetchone()[0],
+            connection.execute("SELECT COUNT(*) FROM predictions WHERE price >= 10000").fetchone()[0],
+        ]
+
+        # Carat buckets
+        carat_buckets = [
+            connection.execute("SELECT COUNT(*) FROM predictions WHERE json_extract(specifications, '$.carat') < 0.5").fetchone()[0],
+            connection.execute("SELECT COUNT(*) FROM predictions WHERE json_extract(specifications, '$.carat') >= 0.5 AND json_extract(specifications, '$.carat') < 1").fetchone()[0],
+            connection.execute("SELECT COUNT(*) FROM predictions WHERE json_extract(specifications, '$.carat') >= 1 AND json_extract(specifications, '$.carat') < 2").fetchone()[0],
+            connection.execute("SELECT COUNT(*) FROM predictions WHERE json_extract(specifications, '$.carat') >= 2 AND json_extract(specifications, '$.carat') < 5").fetchone()[0],
+            connection.execute("SELECT COUNT(*) FROM predictions WHERE json_extract(specifications, '$.carat') >= 5").fetchone()[0],
+        ]
+
+        # Top cuts
+        cuts_dist = {}
+        rows = connection.execute(
+            "SELECT json_extract(specifications, '$.cut') AS prediction_cut, COUNT(*) "
+            "FROM predictions GROUP BY prediction_cut ORDER BY COUNT(*) DESC, prediction_cut"
+        ).fetchall()
+        for cut, count in rows:
+            if cut:
+                cuts_dist[cut] = count
+
+        # Top colors
+        colors_dist = {}
+        rows = connection.execute(
+            "SELECT json_extract(specifications, '$.color') AS prediction_color, COUNT(*) "
+            "FROM predictions GROUP BY prediction_color ORDER BY COUNT(*) DESC, prediction_color"
+        ).fetchall()
+        for color, count in rows:
+            if color:
+                colors_dist[color] = count
+
+        # Model info
+        model_info = connection.execute("SELECT version, row_count FROM active_model WHERE id = 1").fetchone()
+
+        insights = {
+            "total_users": total_users,
+            "total_predictions": total_predictions,
+            "avg_prediction_price": float(avg_price),
+            "active_users_30d": active_users,
+            "training_rows": model_info[1] if model_info else 0,
+            "model_version": model_info[0] if model_info else "N/A",
+        }
+
+        return render_template(
+            "admin_analytics.html",
+            insights=insights,
+            predictions_by_day=predictions_by_day,
+            users_by_day=users_by_day,
+            price_buckets=price_buckets,
+            carat_buckets=carat_buckets,
+            cuts_distribution=cuts_dist,
+            colors_distribution=colors_dist,
+        )
 
     @app.route("/admin", methods=["GET", "POST"])
     @admin_required
@@ -259,14 +644,17 @@ def create_app(test_config=None):
                 previous = connection.execute(
                     "SELECT version FROM active_model WHERE id = 1"
                 ).fetchone()
-                version = previous["version"] + 1 if previous else 1
+                version = int(previous["version"]) + 1 if previous else 1
                 updated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 metrics_json = json.dumps(metrics, allow_nan=False)
                 connection.execute("DELETE FROM diamonds")
                 connection.executemany(
-                    'INSERT INTO diamonds (carat, cut, color, clarity, depth, "table", '
-                    "price, x, y, z) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    combined[COLUMNS].itertuples(index=False, name=None),
+                    'INSERT INTO diamonds (uploaded_by, carat, cut, color, clarity, depth, "table", '
+                    "price, x, y, z) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        (current_user.id,) + tuple(row)
+                        for row in combined[COLUMNS].itertuples(index=False, name=None)
+                    ],
                 )
                 connection.execute(
                     "INSERT OR REPLACE INTO active_model "
@@ -281,10 +669,12 @@ def create_app(test_config=None):
                     ),
                 )
                 connection.execute(
-                    "INSERT INTO dataset_updates (user_id, administrator, model_version, mode, "
+                    "INSERT INTO dataset_updates (user_id, uploaded_by, administrator, model_version, mode, "
                     "filename, uploaded_rows, invalid_rows, duplicate_rows, previous_rows, "
-                    "training_rows, metrics, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "training_rows, metrics, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
+                        current_user.id,
                         current_user.id,
                         current_user.username,
                         version,
@@ -346,7 +736,7 @@ def create_app(test_config=None):
                 "columns": ["ID", "Username or email", "Role", "Predictions", "Last successful login (UTC)"],
                 "query": "SELECT u.id, u.username, CASE WHEN u.is_admin = 1 THEN 'Admin' ELSE 'User' END, "
                          "(SELECT COUNT(*) FROM predictions p WHERE p.user_id = u.id), "
-                         "(SELECT created_at FROM login_events l WHERE l.user_id = u.id "
+                         "(SELECT l.login_time FROM login_events l WHERE l.user_id = u.id "
                          "AND l.event = 'success' ORDER BY l.id DESC LIMIT 1) "
                          "FROM users u ORDER BY u.id DESC",
             },
@@ -371,7 +761,7 @@ def create_app(test_config=None):
                 "label": "Login activity",
                 "table": "login_events",
                 "columns": ["ID", "Account entered", "User ID", "Event", "Date (UTC)"],
-                "query": "SELECT id, account, user_id, event, created_at FROM login_events ORDER BY id DESC",
+                "query": "SELECT id, account, user_id, event, login_time FROM login_events ORDER BY id DESC",
             },
             "predictions": {
                 "label": "All user predictions",
@@ -391,13 +781,13 @@ def create_app(test_config=None):
         if page < 1:
             abort(400, description="Page must be a positive integer.")
         connection = get_db()
-        
+
         # Always build all counts for the tab navigation
         counts = {"metrics": 1}
         for key, view_config in views.items():
             if key != "metrics":
                 counts[key] = connection.execute(f"SELECT COUNT(*) FROM {view_config['table']}").fetchone()[0]
-        
+
         # Special handling for metrics view
         if view == "metrics":
             config = views[view]
@@ -407,22 +797,22 @@ def create_app(test_config=None):
             model = connection.execute(
                 "SELECT version, row_count, metrics, updated_at FROM active_model WHERE id = 1"
             ).fetchone()
-            
+
             if model is None:
                 rows = []
             else:
                 metrics_dict = json.loads(model["metrics"])
-                
+
                 # Calculate training set size (80% of total)
                 total_rows = model['row_count']
                 test_rows = metrics_dict.get('test_rows', 0)
                 training_rows = total_rows - test_rows if test_rows > 0 else int(total_rows * 0.8)
-                
+
                 # Get average price for percentage calculation
                 avg_price = metrics_dict.get('avg_price', 1.0)  # Default to 1.0 to avoid division by zero
                 mae_pct = (metrics_dict.get('mae', 0) / avg_price * 100) if avg_price > 0 else 0
                 rmse_pct = (metrics_dict.get('rmse', 0) / avg_price * 100) if avg_price > 0 else 0
-                
+
                 rows = [
                     (
                         "Model version",
@@ -469,7 +859,7 @@ def create_app(test_config=None):
             rows = connection.execute(
                 config["query"] + " LIMIT ? OFFSET ?", (page_size, (page - 1) * page_size)
             ).fetchall()
-        
+
         model = connection.execute(
             "SELECT version, row_count, updated_at FROM active_model WHERE id = 1"
         ).fetchone()
@@ -486,13 +876,13 @@ def create_app(test_config=None):
         metadata = connection.execute(
             "SELECT version, row_count FROM active_model WHERE id = 1"
         ).fetchone()
-        
+
         # Currency parameter for predictions display
         currency = request.args.get("currency", "USD")
         if currency not in ("USD", "INR"):
             currency = "USD"
         exchange_rate = get_usd_to_inr_rate()  # Fetch real exchange rate from API
-        
+
         if form.validate_on_submit():
             if metadata is None:
                 flash("An administrator must upload a training dataset first.", "warning")
@@ -500,7 +890,7 @@ def create_app(test_config=None):
                 specifications = {name: form[name].data for name in FEATURES}
                 # Store form values in session for persistence after redirect
                 session['last_prediction'] = specifications
-                
+
                 active = connection.execute(
                     "SELECT version, model FROM active_model WHERE id = 1"
                 ).fetchone()
@@ -517,7 +907,7 @@ def create_app(test_config=None):
                         current_user.id,
                         json.dumps(specifications, allow_nan=False),
                         price,
-                        active["version"],
+                        int(active["version"]),
                     ),
                 )
                 connection.commit()
@@ -525,14 +915,14 @@ def create_app(test_config=None):
                 # Keep form values by redirecting with currency param
                 currency_param = f"?currency={currency}" if currency != "USD" else ""
                 return redirect(url_for("predict") + currency_param)
-        
+
         # Pre-fill form from session if available
         if 'last_prediction' in session and not form.is_submitted():
             last_pred = session['last_prediction']
             for field_name in FEATURES:
                 if field_name in last_pred:
                     form[field_name].data = last_pred[field_name]
-        
+
         rows = connection.execute(
             "SELECT specifications, price, model_version, created_at FROM predictions "
             "WHERE user_id = ? ORDER BY id DESC LIMIT 20",
@@ -544,6 +934,50 @@ def create_app(test_config=None):
         return render_template(
             "predict.html", form=form, model=metadata, history=history,
             currency=currency, exchange_rate=exchange_rate
+        )
+
+    @app.route("/export-predictions")
+    @login_required
+    def export_predictions():
+        connection = get_db()
+        rows = connection.execute(
+            "SELECT specifications, price, model_version, created_at FROM predictions "
+            "WHERE user_id = ? ORDER BY id DESC",
+            (current_user.id,),
+        ).fetchall()
+
+        if not rows:
+            flash("No predictions to export.", "warning")
+            return redirect(url_for("predict"))
+
+        data = []
+        for row in rows:
+            specs = json.loads(row["specifications"])
+            data.append({
+                "Date": row["created_at"],
+                "Carat": specs.get("carat"),
+                "Cut": specs.get("cut"),
+                "Color": specs.get("color"),
+                "Clarity": specs.get("clarity"),
+                "Depth (%)": specs.get("depth"),
+                "Table (%)": specs.get("table"),
+                "Length x (mm)": specs.get("x"),
+                "Width y (mm)": specs.get("y"),
+                "Height z (mm)": specs.get("z"),
+                "Predicted Price ($)": row["price"],
+                "Model Version": row["model_version"],
+            })
+
+        df = pd.DataFrame(data)
+        csv_buffer = io.StringIO()
+        df.to_csv(csv_buffer, index=False)
+        csv_buffer.seek(0)
+
+        return send_file(
+            io.BytesIO(csv_buffer.getvalue().encode()),
+            mimetype="text/csv",
+            as_attachment=True,
+            download_name=f"predictions_{datetime.now().strftime('%Y-%m-%d')}.csv"
         )
 
     @app.errorhandler(CSRFError)
@@ -580,7 +1014,7 @@ def create_app(test_config=None):
     def create_admin(username, password):
         """Create an administrator without exposing admin registration on the web."""
         form = RegisterForm(
-            data={"username": username, "password": password, "confirm_password": password},
+            data={"username": username, "email": f"{username}@admin.local", "password": password, "confirm_password": password},
             meta={"csrf": False},
         )
         if not form.validate():
@@ -588,10 +1022,15 @@ def create_app(test_config=None):
                 "; ".join(f"{name}: {', '.join(errors)}" for name, errors in form.errors.items())
             )
         connection = get_db()
+        password_hash = generate_password_hash(password, method="pbkdf2:sha256")
         try:
+            connection.execute("BEGIN IMMEDIATE")
+            if account_identifier_taken(connection, username, form.email.data):
+                connection.rollback()
+                raise click.ClickException("That username or email is already taken.")
             connection.execute(
-                "INSERT INTO users (username, password_hash, is_admin) VALUES (?, ?, 1)",
-                (username, generate_password_hash(password, method="pbkdf2:sha256")),
+                "INSERT INTO users (username, email, password_hash, is_admin) VALUES (?, ?, ?, 1)",
+                (username, form.email.data, password_hash),
             )
             connection.commit()
         except sqlite3.IntegrityError as error:

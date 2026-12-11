@@ -13,7 +13,11 @@
     <nav aria-label="Main navigation">
       {% if current_user.is_authenticated %}
         <a href="{{ url_for('predict') }}">Predictions</a>
+        <a href="{{ url_for('dashboard') }}">📊 Dashboard</a>
+        <a href="{{ url_for('profile') }}">👤 Profile</a>
         {% if current_user.is_admin %}
+          <a href="{{ url_for('admin_insights') }}">📈 Insights</a>
+          <a href="{{ url_for('admin_analytics') }}">📊 Analytics</a>
           <a href="{{ url_for('admin') }}">Manage dataset</a>
           <a href="{{ url_for('database_dashboard') }}">Database dashboard</a>
           <a href="{{ url_for('create_admin_account') }}">Create admin</a>

@@ -7,13 +7,12 @@
     <!-- Tab Navigation - Similar to React Tabs Component -->
     <div class="admin-tabs mb-4">
         {% for tab_name, tab_config in views.items() %}
-        <button 
-            type="button"
+        <a
+            href="{{ url_for('database_dashboard', view=tab_name) }}"
             class="admin-tab-button {% if view == tab_name %}active{% endif %}"
-            data-tab-value="{{ tab_name }}"
-            onclick="window.location.href='/admin/database?view={{ tab_name }}'">
+            data-tab-value="{{ tab_name }}">
             {{ tab_config['label'] }}
-        </button>
+        </a>
         {% endfor %}
     </div>
 
@@ -187,7 +186,7 @@
         max-height: 600px;
         overflow-y: auto;
     }
-    
+
     code {
         background-color: #f5f5f5;
         padding: 2px 6px;

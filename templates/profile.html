@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}My Profile | Diamond Price Studio{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <p class="eyebrow">Your account</p>
+  <h1>Profile</h1>
+  <p>Manage your account information and view your prediction statistics.</p>
+</div>
+
+<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-bottom: 24px;">
+  <!-- Account Info Section -->
+  <section class="card">
+    <h2>Account Information</h2>
+    <div style="line-height: 2;">
+      <p><strong>Username:</strong> {{ user.username }}</p>
+      <p><strong>Email:</strong> {{ user.email }}</p>
+      <p><strong>Member Since:</strong> {{ user.created_at[:10] }}</p>
+    </div>
+  </section>
+
+  <!-- Quick Stats -->
+  <section class="card">
+    <h2>Quick Stats</h2>
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+      <div style="border-left: 3px solid #007bff; padding-left: 12px;">
+        <p class="eyebrow">Total Predictions</p>
+        <p style="font-size: 24px; font-weight: bold;">{{ stats.total_predictions }}</p>
+      </div>
+      <div style="border-left: 3px solid #007bff; padding-left: 12px;">
+        <p class="eyebrow">This Month</p>
+        <p style="font-size: 24px; font-weight: bold;">{{ stats.predictions_this_month }}</p>
+      </div>
+      <div style="border-left: 3px solid #007bff; padding-left: 12px;">
+        <p class="eyebrow">Avg Price</p>
+        <p style="font-size: 24px; font-weight: bold;">${{ "{:,.0f}".format(stats.avg_price) }}</p>
+      </div>
+      <div style="border-left: 3px solid #007bff; padding-left: 12px;">
+        <p class="eyebrow">Avg Carat</p>
+        <p style="font-size: 24px; font-weight: bold;">{{ stats.avg_carat }} ct</p>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- Detailed Statistics -->
+<section class="card">
+  <h2>Detailed Insights</h2>
+  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px;">
+    <div style="padding: 16px; background-color: #f9f9f9; border-radius: 6px;">
+      <p class="eyebrow">Price Range</p>
+      <p><strong>${{ "{:,.0f}".format(stats.min_price) }} - ${{ "{:,.0f}".format(stats.max_price) }}</strong></p>
+      <p class="hint">Min to max predicted price</p>
+    </div>
+    <div style="padding: 16px; background-color: #f9f9f9; border-radius: 6px;">
+      <p class="eyebrow">Favorite Cut</p>
+      <p><strong>{{ stats.favorite_cut }}</strong></p>
+      <p class="hint">Most searched cut grade</p>
+    </div>
+    <div style="padding: 16px; background-color: #f9f9f9; border-radius: 6px;">
+      <p class="eyebrow">Favorite Color</p>
+      <p><strong>{{ stats.favorite_color }}</strong></p>
+      <p class="hint">Most searched color grade</p>
+    </div>
+  </div>
+</section>
+
+<!-- Action Buttons -->
+<section class="card" style="text-align: center;">
+  <a href="/predict" class="button">Back to Predictions</a>
+  <a href="/export-predictions" class="button secondary">📥 Download All Predictions</a>
+</section>
+
+{% endblock %}

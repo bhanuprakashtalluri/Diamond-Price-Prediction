@@ -17,6 +17,59 @@
     </div>
     <button class="button" type="submit" {% if not model %}disabled{% endif %}>Estimate price</button>
   </form>
+
+  <!-- Interactive Help Legend -->
+  <details style="margin-top: 24px; padding: 16px; background-color: #f9f9f9; border-radius: 8px; border-left: 4px solid #007bff;">
+    <summary style="cursor: pointer; font-weight: bold; font-size: 16px; color: #007bff;">📖 What do these specifications mean?</summary>
+
+    <div style="margin-top: 16px; line-height: 1.6; color: #333;">
+
+      <h3 style="margin-top: 20px; margin-bottom: 10px; color: #007bff;">💎 Carat (ct)</h3>
+      <p><strong>What it is:</strong> Weight of the diamond (1 carat = 200 milligrams)</p>
+      <p><strong>Why it matters:</strong> Heavier diamonds are rarer and more expensive. Optimal range: 0.5 - 5.0 ct</p>
+
+      <h3 style="margin-top: 20px; margin-bottom: 10px; color: #007bff;">✂️ Cut</h3>
+      <p><strong>What it is:</strong> Quality of how the diamond is cut, affecting light reflection</p>
+      <p><strong>Grades:</strong> Fair → Good → Very Good → Premium → Ideal (best)</p>
+      <p><strong>Why it matters:</strong> Better cuts maximize sparkle and light performance</p>
+
+      <h3 style="margin-top: 20px; margin-bottom: 10px; color: #007bff;">🎨 Color</h3>
+      <p><strong>What it is:</strong> Grade of the diamond's color, from colorless to light color</p>
+      <p><strong>Grades:</strong> K-Z (Light) → G-J (Near Colorless) → D-F (Colorless - best)</p>
+      <p><strong>Why it matters:</strong> Lower color grades are more affordable; differences often invisible to naked eye</p>
+
+      <h3 style="margin-top: 20px; margin-bottom: 10px; color: #007bff;">🔍 Clarity</h3>
+      <p><strong>What it is:</strong> How free the diamond is from inclusions (tiny imperfections)</p>
+      <p><strong>Grades:</strong> I1 → SI2 → SI1 → VS2 → VS1 → VVS2 → VVS1 → IF (best)</p>
+      <p><strong>Why it matters:</strong> Most inclusions invisible under naked eye; VS grades offer best value</p>
+
+      <h3 style="margin-top: 20px; margin-bottom: 10px; color: #007bff;">📏 Depth (%)</h3>
+      <p><strong>What it is:</strong> Percentage of diamond's depth relative to width</p>
+      <p><strong>Optimal range:</strong> 58-62% (affects light reflection and sparkle)</p>
+      <p><strong>Why it matters:</strong> Incorrect depth reduces brilliance; too shallow makes diamond look dull</p>
+
+      <h3 style="margin-top: 20px; margin-bottom: 10px; color: #007bff;">📊 Table (%)</h3>
+      <p><strong>What it is:</strong> Percentage of the diamond's flat top surface relative to width</p>
+      <p><strong>Optimal range:</strong> 54-57% (maximizes light refraction)</p>
+      <p><strong>Why it matters:</strong> Table size affects the diamond's light performance and brilliance</p>
+
+      <h3 style="margin-top: 20px; margin-bottom: 10px; color: #007bff;">📐 Length x (mm)</h3>
+      <p><strong>What it is:</strong> Length measurement in millimeters</p>
+      <p><strong>Typical range:</strong> 3-10 mm (affects overall size perception)</p>
+
+      <h3 style="margin-top: 20px; margin-bottom: 10px; color: #007bff;">📐 Width y (mm)</h3>
+      <p><strong>What it is:</strong> Width measurement in millimeters</p>
+      <p><strong>Typical range:</strong> 3-10 mm (determines diamond proportions)</p>
+
+      <h3 style="margin-top: 20px; margin-bottom: 10px; color: #007bff;">📐 Height z (mm)</h3>
+      <p><strong>What it is:</strong> Height (depth) measurement in millimeters</p>
+      <p><strong>Typical range:</strong> 2-6 mm (affects setting fit in jewelry)</p>
+
+      <p style="margin-top: 20px; padding-top: 16px; border-top: 1px solid #ddd; color: #666; font-size: 14px;">
+        <strong>💡 Tip:</strong> Use certified diamond specifications from a GIA certificate for the most accurate predictions. All measurements should be as precise as possible.
+      </p>
+    </div>
+  </details>
 </section>
 {% if history %}
 <section class="result card" aria-label="Most recent estimate">
@@ -29,7 +82,7 @@
       <strong>${{ "{:,.2f}".format(history[0].price) }}</strong>
       {% endif %}
       <p>{{ history[0].specifications.carat }} ct · {{ history[0].specifications.cut }} · {{ history[0].specifications.color }} · {{ history[0].specifications.clarity }}</p>
-      <p class="hint">Estimated with model v{{ history[0].model_version }} on {{ history[0].created_at }} (UTC).</p>
+      <p class="hint">Estimated with model {% if history[0].model_version is not none %}v{{ history[0].model_version }}{% else %}Unknown{% endif %} on {{ history[0].created_at }} (UTC).</p>
     </div>
     <div>
       <div class="btn-group" style="display: flex; gap: 4px;">
@@ -47,8 +100,15 @@
 </section>
 {% endif %}
 <section class="card">
-  <h2>Your recent estimates</h2>
-  <p class="hint">Your latest 20 predictions. Historical prices stay unchanged when an administrator updates the model. {% if history %}<span style="font-weight: bold;">Showing in {{ currency }}</span>{% endif %}</p>
+  <div style="display: flex; justify-content: space-between; align-items: center;">
+    <div>
+      <h2>Your recent estimates</h2>
+      <p class="hint">Your latest 20 predictions. Historical prices stay unchanged when an administrator updates the model. {% if history %}<span style="font-weight: bold;">Showing in {{ currency }}</span>{% endif %}</p>
+    </div>
+    {% if history %}
+    <a href="/export-predictions" class="button secondary small" download>📥 Download CSV</a>
+    {% endif %}
+  </div>
   {% if history %}
   <div class="table-scroll"><table>
     <thead><tr><th>Carat</th><th>Cut</th><th>Color</th><th>Clarity</th><th>Depth / table (%)</th><th>x / y / z (mm)</th><th>Estimate ({{ currency }})</th><th>Model</th><th>Date (UTC)</th></tr></thead>
@@ -62,7 +122,7 @@
         {% else %}
         ${{ "{:,.2f}".format(item.price) }}
         {% endif %}
-      </td><td>v{{ item.model_version }}</td><td>{{ item.created_at }}</td>
+      </td><td>{% if item.model_version is not none %}v{{ item.model_version }}{% else %}Unknown{% endif %}</td><td>{{ item.created_at }}</td>
     </tr>{% endfor %}</tbody>
   </table></div>
   {% else %}<p>No estimates yet. Enter specifications above to get started.</p>{% endif %}
