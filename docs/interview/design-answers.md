@@ -24,10 +24,10 @@
   - HttpOnly: Prevent XSS JavaScript access
   - SameSite=Lax: Restrict cookie sending in cross-site contexts
 - Signed client-side Flask sessions with Flask-Login authentication markers
-- HTTPS-only cookies require explicit deployment configuration
+- HTTPS-only cookies are enabled automatically on Vercel
 
 **4. File Upload Security**
-- Request size limit: 16 MiB, including multipart overhead
+- Request size limit: 16 MiB locally, under 4 MB on Vercel, including multipart overhead
 - Filename sanitization: secure_filename()
 - CSV validation: Actual parsing test
 - Source row limit: 100K; final cleaned/combined training dataset: 20-100K

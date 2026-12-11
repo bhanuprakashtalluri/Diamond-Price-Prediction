@@ -83,6 +83,7 @@ is_correct = check_password_hash(hashed, 'wrong_pwd')    # False
 Attacker uploads: 1GB file → Server crashes
 Solution:
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16 MiB request limit
+# Vercel deployments instead limit the entire request to 4,000,000 bytes.
 # Multipart form overhead counts toward this limit; over-limit requests return 413.
 ```
 

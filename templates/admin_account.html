@@ -13,6 +13,10 @@
   {% endif %}
   <form method="post">
     {{ form.hidden_tag() }}
+    {% if setup_token_required %}
+    <label for="setup_token">Administrator setup token</label>
+    <input id="setup_token" name="setup_token" type="password" required autocomplete="off">
+    {% endif %}
     {{ field_input(form.username, true) }}
     {{ field_input(form.email, true) }}
     {{ field_input(form.password, true) }}

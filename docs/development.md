@@ -48,13 +48,40 @@ The warning occurred in the review environment; it was not a test failure.
 
 ## Performance Considerations
 
+### Vercel and Neon
+
+Connect a fresh Neon PostgreSQL database to the Vercel project. Set these
+environment variables for the target deployment environment:
+
+- `DATABASE_URL`: the PostgreSQL connection string supplied by the integration.
+- `SECRET_KEY`: a long, random, stable secret for signing sessions.
+- `ADMIN_SETUP_TOKEN`: a separate long, random secret required to create the
+  first administrator at `/setup-admin`. Keep it configured after setup.
+
+Generate secrets privately and never commit or share them. The database starts
+empty; existing SQLite accounts and data are not imported. Create the first
+administrator promptly. This app still lacks production features such as login
+throttling and account recovery.
+
+On Vercel, the complete upload request must be below 4,000,000 bytes. Training
+still runs synchronously and may exceed function duration or memory limits,
+even for smaller files. Large exports may also exceed Vercel response limits.
+The deployment uses HTTPS-only session cookies.
+
+To run the PostgreSQL integration test, use a **disposable test database or
+branch**, not production. Set `TEST_DATABASE_URL` privately in the shell and run
+`python -m pytest -q tests/test_postgres.py`. The test creates and removes its
+own schema and requires permission to create schemas. Use a direct connection if
+the provider's pooler does not support connection options.
+
 ### Synchronous Training
 
 ⚠️ **Important**: Model training runs synchronously inside the upload request and
-holds a SQLite write lock until publication completes or rolls back.
+holds a SQLite write lock or PostgreSQL advisory lock until publication completes or rolls back.
 
 - The upload request waits for cleaning, training, and publication.
-- Other writes (including saved predictions and login audits) may wait or fail on lock timeout.
+- SQLite writes (including saved predictions and login audits) may wait or fail on lock timeout.
+- PostgreSQL account creation and other dataset uploads wait on the advisory lock.
 - Read availability depends on the database lock state and server worker configuration.
 - Training time depends on hardware and dataset shape; no timing guarantees are provided.
 
@@ -94,7 +121,7 @@ For production use, consider:
 
 This application is optimized for local development and small-scale use:
 
-- **Not suitable** as internet-facing service
+- **Not suitable** as an internet-facing production service without additional hardening
 - **SQLite concurrency** limited to single writer
 - **Synchronous training** ties up the upload request and can block other database writers
 - **No horizontal scaling** support

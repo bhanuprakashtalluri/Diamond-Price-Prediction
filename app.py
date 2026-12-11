@@ -6,12 +6,13 @@ import pickle
 import secrets
 import sqlite3
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 
 import click
 import pandas as pd
+import psycopg2
 import requests
 from flask import Flask, abort, flash, g, redirect, render_template, request, url_for, session, send_file
 from flask_login import (
@@ -26,7 +27,7 @@ from flask_wtf.csrf import CSRFError, CSRFProtect
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
-from db import close_db, get_db, init_db
+from db import begin_write, close_db, get_db, init_db, json_value, utc_date
 from forms import LoginForm, PredictionForm, RegisterForm, UploadForm
 from ml import COLUMNS, FEATURES, DatasetValidationError, read_csv, train_model
 
@@ -94,16 +95,28 @@ def create_app(test_config=None):
     app = Flask(__name__, instance_relative_config=True)
     app.config.from_mapping(
         DATABASE=str(Path(app.instance_path) / "diamonds.sqlite"),
+        DATABASE_URL=os.environ.get("DATABASE_URL"),
         SECRET_KEY=os.environ.get("SECRET_KEY"),
-        MAX_CONTENT_LENGTH=16 * 1024 * 1024,
+        ADMIN_SETUP_TOKEN=os.environ.get("ADMIN_SETUP_TOKEN"),
+        VERCEL=bool(os.environ.get("VERCEL")),
+        MAX_CONTENT_LENGTH=4_000_000 if os.environ.get("VERCEL") else 16 * 1024 * 1024,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=bool(os.environ.get("VERCEL")),
     )
     if test_config:
         app.config.update(test_config)
-    Path(app.instance_path).mkdir(parents=True, exist_ok=True)
-    if not app.config["SECRET_KEY"]:
-        app.config["SECRET_KEY"] = local_secret(app.instance_path)
+    if app.config["VERCEL"] and not app.config["DATABASE_URL"]:
+        raise RuntimeError("DATABASE_URL is required on Vercel.")
+    if app.config["DATABASE_URL"]:
+        if not app.config["SECRET_KEY"]:
+            raise RuntimeError("SECRET_KEY is required with PostgreSQL.")
+        if app.config["VERCEL"] and not app.config["ADMIN_SETUP_TOKEN"]:
+            raise RuntimeError("ADMIN_SETUP_TOKEN is required on Vercel.")
+    else:
+        Path(app.instance_path).mkdir(parents=True, exist_ok=True)
+        if not app.config["SECRET_KEY"]:
+            app.config["SECRET_KEY"] = local_secret(app.instance_path)
 
     @app.before_request
     def set_csp_nonce():
@@ -170,7 +183,7 @@ def create_app(test_config=None):
                 else f"{form.username.data}@admin.local"
             )
         try:
-            connection.execute("BEGIN IMMEDIATE")
+            begin_write(connection)
             if first_run:
                 # Check again under a write lock so simultaneous setup requests cannot both win.
                 if admin_exists():
@@ -185,7 +198,7 @@ def create_app(test_config=None):
                 (form.username.data, email, password_hash),
             )
             connection.commit()
-        except sqlite3.IntegrityError:
+        except (sqlite3.IntegrityError, psycopg2.IntegrityError):
             connection.rollback()
             form.username.errors.append("That username or email is already taken.")
             return False
@@ -197,12 +210,20 @@ def create_app(test_config=None):
             abort(404)
         form = RegisterForm()
         form.username.label.text = "Username"
-        if form.validate_on_submit() and save_admin(form, first_run=True):
+        setup_token = app.config["ADMIN_SETUP_TOKEN"]
+        valid_token = not setup_token or secrets.compare_digest(
+            request.form.get("setup_token", "").encode(), setup_token.encode()
+        )
+        if form.validate_on_submit() and not valid_token:
+            flash("Invalid administrator setup token.", "error")
+        elif form.is_submitted() and not form.errors and valid_token and save_admin(form, first_run=True):
             flash("First administrator created. Sign in with your new admin account.", "success")
             if current_user.is_authenticated:
                 logout_user()
             return redirect(url_for("login"))
-        return render_template("admin_account.html", form=form, first_run=True)
+        return render_template(
+            "admin_account.html", form=form, first_run=True, setup_token_required=bool(setup_token)
+        )
 
     @app.route("/admin/create-admin", methods=["GET", "POST"])
     @admin_required
@@ -231,7 +252,7 @@ def create_app(test_config=None):
                 )
             password_hash = generate_password_hash(form.password.data, method="pbkdf2:sha256")
             try:
-                connection.execute("BEGIN IMMEDIATE")
+                begin_write(connection)
                 if account_identifier_taken(connection, form.username.data, email):
                     connection.rollback()
                     form.username.errors.append("That username or email is already taken.")
@@ -241,7 +262,7 @@ def create_app(test_config=None):
                     (form.username.data, email, password_hash),
                 )
                 connection.commit()
-            except sqlite3.IntegrityError:
+            except (sqlite3.IntegrityError, psycopg2.IntegrityError):
                 connection.rollback()
                 form.username.errors.append("That username is already taken.")
             else:
@@ -305,8 +326,12 @@ def create_app(test_config=None):
     def get_user_stats(user_id):
         """Get prediction statistics for a user"""
         connection = get_db()
+        carat = json_value("carat")
+        cut = json_value("cut")
+        color = json_value("color")
+        month_start = datetime.now(timezone.utc).strftime("%Y-%m-01")
         row = connection.execute(
-            """
+            f"""
             WITH filtered AS (
                 SELECT specifications, price, created_at
                 FROM predictions
@@ -317,18 +342,16 @@ def create_app(test_config=None):
                 AVG(price) AS avg_price,
                 MIN(price) AS min_price,
                 MAX(price) AS max_price,
-                AVG(json_extract(specifications, '$.carat')) AS avg_carat,
-                SUM(CASE WHEN date(created_at) >= date('now', 'start of month') THEN 1 ELSE 0 END)
+                AVG({carat}) AS avg_carat,
+                SUM(CASE WHEN {utc_date()} >= ? THEN 1 ELSE 0 END)
                     AS predictions_this_month,
-                (SELECT json_extract(specifications, '$.cut') FROM filtered
-                 GROUP BY json_extract(specifications, '$.cut')
-                 ORDER BY COUNT(*) DESC, json_extract(specifications, '$.cut') LIMIT 1) AS favorite_cut,
-                (SELECT json_extract(specifications, '$.color') FROM filtered
-                 GROUP BY json_extract(specifications, '$.color')
-                 ORDER BY COUNT(*) DESC, json_extract(specifications, '$.color') LIMIT 1) AS favorite_color
+                (SELECT {cut} FROM filtered
+                 GROUP BY {cut} ORDER BY COUNT(*) DESC, {cut} LIMIT 1) AS favorite_cut,
+                (SELECT {color} FROM filtered
+                 GROUP BY {color} ORDER BY COUNT(*) DESC, {color} LIMIT 1) AS favorite_color
             FROM filtered
             """,
-            (user_id,),
+            (user_id, month_start),
         ).fetchone()
 
         return {
@@ -391,13 +414,13 @@ def create_app(test_config=None):
 
         # Get unique cuts and colors for filters
         cuts = connection.execute(
-            "SELECT DISTINCT json_extract(specifications, '$.cut') FROM predictions WHERE user_id = ? ORDER BY 1",
+            f"SELECT DISTINCT {json_value('cut')} FROM predictions WHERE user_id = ? ORDER BY 1",
             (current_user.id,)
         ).fetchall()
         cuts = [c[0] for c in cuts if c[0]]
 
         colors = connection.execute(
-            "SELECT DISTINCT json_extract(specifications, '$.color') FROM predictions WHERE user_id = ? ORDER BY 1",
+            f"SELECT DISTINCT {json_value('color')} FROM predictions WHERE user_id = ? ORDER BY 1",
             (current_user.id,)
         ).fetchall()
         colors = [c[0] for c in colors if c[0]]
@@ -420,6 +443,8 @@ def create_app(test_config=None):
     @admin_required
     def admin_insights():
         connection = get_db()
+        today = datetime.now(timezone.utc).date()
+        date_expr = utc_date()
 
         # Total users
         total_users = connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]
@@ -432,14 +457,16 @@ def create_app(test_config=None):
 
         # Active users (made prediction in last 30 days)
         active_users = connection.execute(
-            "SELECT COUNT(DISTINCT user_id) FROM predictions WHERE date(created_at) >= date('now', '-30 days')"
+            f"SELECT COUNT(DISTINCT user_id) FROM predictions WHERE {date_expr} >= ?",
+            ((today - timedelta(days=30)).isoformat(),),
         ).fetchone()[0]
 
         # Predictions by day (last 60 days)
         predictions_by_day = {}
         rows = connection.execute(
-            "SELECT date(created_at) as date, COUNT(*) FROM predictions "
-            "WHERE date(created_at) >= date('now', '-60 days') GROUP BY date ORDER BY date"
+            f"SELECT {date_expr} as date, COUNT(*) FROM predictions "
+            f"WHERE {date_expr} >= ? GROUP BY date ORDER BY date",
+            ((today - timedelta(days=60)).isoformat(),),
         ).fetchall()
         for date, count in rows:
             predictions_by_day[date] = count
@@ -447,8 +474,9 @@ def create_app(test_config=None):
         # Users by day (last 60 days)
         users_by_day = {}
         rows = connection.execute(
-            "SELECT date(created_at) as date, COUNT(*) FROM users "
-            "WHERE date(created_at) >= date('now', '-60 days') GROUP BY date ORDER BY date"
+            f"SELECT {date_expr} as date, COUNT(*) FROM users "
+            f"WHERE {date_expr} >= ? GROUP BY date ORDER BY date",
+            ((today - timedelta(days=60)).isoformat(),),
         ).fetchall()
         for date, count in rows:
             users_by_day[date] = count
@@ -456,7 +484,7 @@ def create_app(test_config=None):
         # Top cuts
         cuts_dist = {}
         rows = connection.execute(
-            "SELECT json_extract(specifications, '$.cut') AS prediction_cut, COUNT(*) "
+            f"SELECT {json_value('cut')} AS prediction_cut, COUNT(*) "
             "FROM predictions GROUP BY prediction_cut ORDER BY COUNT(*) DESC, prediction_cut"
         ).fetchall()
         for cut, count in rows:
@@ -466,7 +494,7 @@ def create_app(test_config=None):
         # Top colors
         colors_dist = {}
         rows = connection.execute(
-            "SELECT json_extract(specifications, '$.color') AS prediction_color, COUNT(*) "
+            f"SELECT {json_value('color')} AS prediction_color, COUNT(*) "
             "FROM predictions GROUP BY prediction_color ORDER BY COUNT(*) DESC, prediction_color"
         ).fetchall()
         for color, count in rows:
@@ -475,14 +503,14 @@ def create_app(test_config=None):
 
         # Top clarity
         clarity_rows = connection.execute(
-            "SELECT json_extract(specifications, '$.clarity') AS prediction_clarity, COUNT(*) "
+            f"SELECT {json_value('clarity')} AS prediction_clarity, COUNT(*) "
             "FROM predictions GROUP BY prediction_clarity "
             "ORDER BY COUNT(*) DESC, prediction_clarity LIMIT 1"
         ).fetchone()
 
         # Average carat
         avg_carat = connection.execute(
-            "SELECT AVG(json_extract(specifications, '$.carat')) FROM predictions"
+            f"SELECT AVG({json_value('carat')}) FROM predictions"
         ).fetchone()[0] or 0
 
         # Model info
@@ -520,6 +548,8 @@ def create_app(test_config=None):
     @admin_required
     def admin_analytics():
         connection = get_db()
+        today = datetime.now(timezone.utc).date()
+        date_expr = utc_date()
 
         # Total users
         total_users = connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]
@@ -532,14 +562,16 @@ def create_app(test_config=None):
 
         # Active users (made prediction in last 30 days)
         active_users = connection.execute(
-            "SELECT COUNT(DISTINCT user_id) FROM predictions WHERE date(created_at) >= date('now', '-30 days')"
+            f"SELECT COUNT(DISTINCT user_id) FROM predictions WHERE {date_expr} >= ?",
+            ((today - timedelta(days=30)).isoformat(),),
         ).fetchone()[0]
 
         # Predictions by day (last 90 days)
         predictions_by_day = {}
         rows = connection.execute(
-            "SELECT date(created_at) as date, COUNT(*) FROM predictions "
-            "WHERE date(created_at) >= date('now', '-90 days') GROUP BY date ORDER BY date"
+            f"SELECT {date_expr} as date, COUNT(*) FROM predictions "
+            f"WHERE {date_expr} >= ? GROUP BY date ORDER BY date",
+            ((today - timedelta(days=90)).isoformat(),),
         ).fetchall()
         for date, count in rows:
             predictions_by_day[date] = count
@@ -547,8 +579,9 @@ def create_app(test_config=None):
         # Users by day (last 90 days)
         users_by_day = {}
         rows = connection.execute(
-            "SELECT date(created_at) as date, COUNT(*) FROM users "
-            "WHERE date(created_at) >= date('now', '-90 days') GROUP BY date ORDER BY date"
+            f"SELECT {date_expr} as date, COUNT(*) FROM users "
+            f"WHERE {date_expr} >= ? GROUP BY date ORDER BY date",
+            ((today - timedelta(days=90)).isoformat(),),
         ).fetchall()
         for date, count in rows:
             users_by_day[date] = count
@@ -562,18 +595,19 @@ def create_app(test_config=None):
         ]
 
         # Carat buckets
+        carat = json_value("carat")
         carat_buckets = [
-            connection.execute("SELECT COUNT(*) FROM predictions WHERE json_extract(specifications, '$.carat') < 0.5").fetchone()[0],
-            connection.execute("SELECT COUNT(*) FROM predictions WHERE json_extract(specifications, '$.carat') >= 0.5 AND json_extract(specifications, '$.carat') < 1").fetchone()[0],
-            connection.execute("SELECT COUNT(*) FROM predictions WHERE json_extract(specifications, '$.carat') >= 1 AND json_extract(specifications, '$.carat') < 2").fetchone()[0],
-            connection.execute("SELECT COUNT(*) FROM predictions WHERE json_extract(specifications, '$.carat') >= 2 AND json_extract(specifications, '$.carat') < 5").fetchone()[0],
-            connection.execute("SELECT COUNT(*) FROM predictions WHERE json_extract(specifications, '$.carat') >= 5").fetchone()[0],
+            connection.execute(f"SELECT COUNT(*) FROM predictions WHERE {carat} < 0.5").fetchone()[0],
+            connection.execute(f"SELECT COUNT(*) FROM predictions WHERE {carat} >= 0.5 AND {carat} < 1").fetchone()[0],
+            connection.execute(f"SELECT COUNT(*) FROM predictions WHERE {carat} >= 1 AND {carat} < 2").fetchone()[0],
+            connection.execute(f"SELECT COUNT(*) FROM predictions WHERE {carat} >= 2 AND {carat} < 5").fetchone()[0],
+            connection.execute(f"SELECT COUNT(*) FROM predictions WHERE {carat} >= 5").fetchone()[0],
         ]
 
         # Top cuts
         cuts_dist = {}
         rows = connection.execute(
-            "SELECT json_extract(specifications, '$.cut') AS prediction_cut, COUNT(*) "
+            f"SELECT {json_value('cut')} AS prediction_cut, COUNT(*) "
             "FROM predictions GROUP BY prediction_cut ORDER BY COUNT(*) DESC, prediction_cut"
         ).fetchall()
         for cut, count in rows:
@@ -583,7 +617,7 @@ def create_app(test_config=None):
         # Top colors
         colors_dist = {}
         rows = connection.execute(
-            "SELECT json_extract(specifications, '$.color') AS prediction_color, COUNT(*) "
+            f"SELECT {json_value('color')} AS prediction_color, COUNT(*) "
             "FROM predictions GROUP BY prediction_color ORDER BY COUNT(*) DESC, prediction_color"
         ).fetchall()
         for color, count in rows:
@@ -622,14 +656,14 @@ def create_app(test_config=None):
             try:
                 uploaded, cleaning = read_csv(form.csv_file.data.stream)
                 # Serialize dataset changes so two uploads cannot overwrite an append.
-                connection.execute("BEGIN IMMEDIATE")
+                begin_write(connection)
                 previous_rows = connection.execute("SELECT COUNT(*) FROM diamonds").fetchone()[0]
                 if form.mode.data == "append":
-                    existing = pd.read_sql_query(
+                    existing_rows = connection.execute(
                         'SELECT carat, cut, color, clarity, depth, "table", price, x, y, z '
                         "FROM diamonds",
-                        connection,
-                    )
+                    ).fetchall()
+                    existing = pd.DataFrame([tuple(row) for row in existing_rows], columns=COLUMNS)
                     combined = (
                         uploaded if existing.empty
                         else pd.concat([existing, uploaded], ignore_index=True)
@@ -657,9 +691,12 @@ def create_app(test_config=None):
                     ],
                 )
                 connection.execute(
-                    "INSERT OR REPLACE INTO active_model "
+                    "INSERT INTO active_model "
                     "(id, version, model, row_count, metrics, updated_at) "
-                    "VALUES (1, ?, ?, ?, ?, ?)",
+                    "VALUES (1, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET "
+                    "version = excluded.version, model = excluded.model, "
+                    "row_count = excluded.row_count, metrics = excluded.metrics, "
+                    "updated_at = excluded.updated_at",
                     (
                         version,
                         model,
@@ -693,7 +730,7 @@ def create_app(test_config=None):
             except DatasetValidationError as error:
                 connection.rollback()
                 flash(str(error), "error")
-            except (ValueError, sqlite3.Error, pd.errors.DatabaseError):
+            except (ValueError, sqlite3.Error, psycopg2.Error, pd.errors.DatabaseError):
                 connection.rollback()
                 app.logger.exception("Dataset update or training failed")
                 return render_template(
@@ -1000,7 +1037,11 @@ def create_app(test_config=None):
 
     @app.errorhandler(413)
     def too_large(error):
-        return render_template("error.html", message="CSV uploads must be smaller than 16 MiB."), 413
+        message = (
+            "The complete upload request must be smaller than 4 MB."
+            if app.config["VERCEL"] else "CSV uploads must be smaller than 16 MiB."
+        )
+        return render_template("error.html", message=message), 413
 
     @app.errorhandler(500)
     def server_error(error):
@@ -1024,7 +1065,7 @@ def create_app(test_config=None):
         connection = get_db()
         password_hash = generate_password_hash(password, method="pbkdf2:sha256")
         try:
-            connection.execute("BEGIN IMMEDIATE")
+            begin_write(connection)
             if account_identifier_taken(connection, username, form.email.data):
                 connection.rollback()
                 raise click.ClickException("That username or email is already taken.")
@@ -1033,7 +1074,7 @@ def create_app(test_config=None):
                 (username, form.email.data, password_hash),
             )
             connection.commit()
-        except sqlite3.IntegrityError as error:
+        except (sqlite3.IntegrityError, psycopg2.IntegrityError) as error:
             connection.rollback()
             raise click.ClickException("That username already exists.") from error
         click.echo("Administrator created.")

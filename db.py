@@ -4,15 +4,21 @@ import sqlite3
 from pathlib import Path
 from flask import current_app, g
 
+from postgres_db import PostgresConnection, init_postgres
+
 DEFAULT_DATABASE_PATH = Path(__file__).parent / "instance" / "diamonds.sqlite"
 
 
 def get_db():
     """Get database connection."""
     if "db" not in g:
-        database = current_app.config.get("DATABASE") if current_app else str(DEFAULT_DATABASE_PATH)
-        g.db = sqlite3.connect(str(database))
-        g.db.row_factory = sqlite3.Row
+        database_url = current_app.config.get("DATABASE_URL")
+        if database_url:
+            g.db = PostgresConnection(database_url)
+        else:
+            database = current_app.config.get("DATABASE") if current_app else str(DEFAULT_DATABASE_PATH)
+            g.db = sqlite3.connect(str(database))
+            g.db.row_factory = sqlite3.Row
     return g.db
 
 
@@ -25,12 +31,37 @@ def close_db(e=None):
 
 def init_db():
     """Initialize SQLite database with schema."""
+    if current_app.config.get("DATABASE_URL"):
+        init_postgres(get_db())
+        return
     database = current_app.config.get("DATABASE") if current_app else str(DEFAULT_DATABASE_PATH)
     Path(database).parent.mkdir(parents=True, exist_ok=True)
 
     with get_db() as db:
         db.execute("BEGIN IMMEDIATE")
         _init_schema(db)
+
+
+def begin_write(db):
+    if isinstance(db, PostgresConnection):
+        db.execute("SELECT pg_advisory_xact_lock(1297108302)")
+    else:
+        db.execute("BEGIN IMMEDIATE")
+
+
+def json_value(name):
+    if name not in ("carat", "cut", "color", "clarity"):
+        raise ValueError(f"Unsupported JSON field: {name}")
+    if current_app.config.get("DATABASE_URL"):
+        value = f"(specifications::jsonb ->> '{name}')"
+        return f"CAST({value} AS DOUBLE PRECISION)" if name == "carat" else value
+    return f"json_extract(specifications, '$.{name}')"
+
+
+def utc_date():
+    if current_app.config.get("DATABASE_URL"):
+        return "to_char(created_at::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD')"
+    return "date(created_at)"
 
 
 def _ensure_table(db, name, schema, legacy_values, nullable=()):

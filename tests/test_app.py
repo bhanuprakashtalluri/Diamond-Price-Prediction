@@ -75,6 +75,31 @@ def model_state(app):
         return dict(row) if row else None, count
 
 
+def test_admin_setup_token_required_when_configured(tmp_path):
+    application = create_app({
+        "TESTING": True,
+        "DATABASE_URL": None,
+        "DATABASE": str(tmp_path / "setup.sqlite"),
+        "SECRET_KEY": "test-key",
+        "ADMIN_SETUP_TOKEN": "private-token",
+        "WTF_CSRF_ENABLED": False,
+    })
+    client = application.test_client()
+    data = {"username": "admin", "password": PASSWORD, "confirm_password": PASSWORD}
+    assert b"Invalid administrator setup token" in client.post(
+        "/setup-admin", data={**data, "setup_token": "wrong"}
+    ).data
+    with application.app_context():
+        assert get_db().execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+    assert client.post("/setup-admin", data={**data, "setup_token": "private-token"}).status_code == 302
+    assert client.get("/setup-admin").status_code == 404
+
+
+def test_vercel_requires_database_url():
+    with pytest.raises(RuntimeError, match="DATABASE_URL is required"):
+        create_app({"VERCEL": True, "DATABASE_URL": None})
+
+
 def test_registration_login_and_admin_authorization(app, client):
     assert client.get("/predict").status_code == 302
     assert client.get("/admin").status_code == 302

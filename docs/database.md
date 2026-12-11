@@ -25,7 +25,9 @@ the current registration or admin flows.
 
 ### Database Location
 
-SQLite database stored at: `instance/diamonds.sqlite`
+Local SQLite database stored at: `instance/diamonds.sqlite`. When `DATABASE_URL`
+is configured, the application instead connects to PostgreSQL. Its PostgreSQL
+schema is initialized for a fresh database; existing SQLite data is not migrated.
 
 This directory is excluded from Git and should be:
 - **Backed up regularly** to preserve accounts, training data, and history

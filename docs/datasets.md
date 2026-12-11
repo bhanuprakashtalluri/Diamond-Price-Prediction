@@ -32,7 +32,8 @@ carat,cut,color,clarity,depth,table,price,x,y,z
 ### Upload Requirements
 
 - **File format**: UTF-8 CSV, with or without a byte-order mark
-- **Request size**: Maximum 16 MiB, including multipart form overhead
+- **Request size**: Maximum 16 MiB locally; on Vercel, below 4 MB, including multipart form overhead
+- **Vercel training**: The request can time out even when the file is within the size limit
 - **Row limit**: Up to 100,000 source rows
 - **Column order**: Any order (header names determine mapping)
 - **Final dataset size**: 20-100,000 valid unique rows required for training

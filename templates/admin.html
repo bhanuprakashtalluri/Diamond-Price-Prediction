@@ -36,7 +36,7 @@
     <div id="drop-zone" class="drop-zone">
       <label for="csv_file"><strong>Drag and drop your CSV here</strong><br>or choose a file below</label>
       {{ form.csv_file(accept='.csv,text/csv') }}
-      <p id="file-name" class="hint" aria-live="polite">UTF-8 CSV, up to 16 MiB. Maximum 100,000 total rows.</p>
+      <p id="file-name" class="hint" aria-live="polite">UTF-8 CSV, {% if config.VERCEL %}under 4 MB including form data{% else %}up to 16 MiB{% endif %}. Maximum 100,000 total rows. Training is limited by the server's request timeout.</p>
     </div>
     {% for error in form.csv_file.errors %}<p class="field-error" role="alert">{{ error }}</p>{% endfor %}
     <fieldset><legend>Dataset action</legend>
